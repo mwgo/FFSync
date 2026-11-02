@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The photo is the screen; the caption is one small line that a tap hides. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF000000">
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/pager"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- The pictures as tiles under their dates, reached by pinching a picture in. -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/grid"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/emptyText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:padding="24dp"
+        android:textAppearance="?attr/textAppearanceBodyLarge"
+        android:textColor="#FFFFFFFF"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/caption"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="12dp"
+        android:background="#66000000"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="3dp"
+        android:textColor="#E6FFFFFF"
+        android:textSize="12sp" />
+
+    <!-- Shown while tiles are being selected, with what can be done to them. -->
+    <LinearLayout
+        android:id="@+id/selectionBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#E6202124"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/selectionClose"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_selection_close"
+            android:src="@drawable/ic_close"
+            app:tint="#FFFFFFFF" />
+
+        <TextView
+            android:id="@+id/selectionCount"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingHorizontal="8dp"
+            android:textColor="#FFFFFFFF"
+            android:textSize="16sp" />
+
+        <ImageButton
+            android:id="@+id/selectionDownload"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_download_selected"
+            android:src="@drawable/ic_download"
+            app:tint="#FF81C995" />
+
+        <ImageButton
+            android:id="@+id/selectionDelete"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_delete_selected"
+            android:src="@drawable/ic_delete"
+            app:tint="#FFF28B82" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/stateText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_margin="16dp"
+        android:background="#66000000"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="3dp"
+        android:textColor="#E6FFFFFF"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <!--
+        Joins or leaves the camera's Wi-Fi; there only while the camera is on.
+        The ring turns while joining and fills as several pictures come down.
+    -->
+    <FrameLayout
+        android:id="@+id/cameraLinkBox"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="8dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/cameraLink"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_round_translucent"
+            android:src="@drawable/ic_wifi_off"
+            app:tint="#FFFFFFFF" />
+
+        <com.google.android.material.progressindicator.CircularProgressIndicator
+            android:id="@+id/cameraLinkProgress"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:visibility="invisible"
+            app:indicatorColor="#FFFFC107"
+            app:indicatorInset="0dp"
+            app:indicatorSize="50dp"
+            app:trackColor="#33FFFFFF"
+            app:trackThickness="3dp" />
+    </FrameLayout>
+</FrameLayout>

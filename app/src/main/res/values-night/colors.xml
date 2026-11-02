@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark counterparts of the brand scheme in values/colors.xml. -->
+<resources>
+    <color name="brand_primary">#A9C7FF</color>
+    <color name="brand_on_primary">#002F65</color>
+    <color name="brand_primary_container">#00458F</color>
+    <color name="brand_on_primary_container">#D6E3FF</color>
+    <color name="brand_secondary_container">#3B4254</color>
+    <color name="brand_on_secondary_container">#DCE2F9</color>
+    <color name="camera_download">#66BB6A</color>
+    <color name="camera_browse">#7CACF8</color>
+    <color name="camera_stop">#EF5350</color>
+    <color name="camera_shutter">#E8EAED</color>
+    <color name="camera_on_button">#FF202124</color>
+    <color name="camera_off">#5F6368</color>
+</resources>

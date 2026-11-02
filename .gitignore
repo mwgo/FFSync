@@ -1,0 +1,17 @@
+.DS_Store
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+.idea/
+*.iml
+*.apk
+*.ap_
+*.dex
+*.class
+
+# Release signing material.
+keystore.properties
+*.jks
+*.keystore
