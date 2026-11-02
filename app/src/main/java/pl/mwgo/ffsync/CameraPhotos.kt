@@ -56,22 +56,24 @@ object CameraPhotos {
     private val main = Handler(Looper.getMainLooper())
     /**
      * One PTP transaction at a time, on this thread. The picture on screen goes
-     * before the previews of the grid around it.
+     * first, then the previews of the grid around it, then the import of
+     * everything still only on the camera: a preview is a small read, an
+     * import minutes of them, and tiles left waiting behind it stay empty.
      */
     private val worker = java.util.concurrent.ThreadPoolExecutor(
         1, 1, 0, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.PriorityBlockingQueue(),
     ) { Thread(it, "camera-photos") }
     private val order = java.util.concurrent.atomic.AtomicLong()
 
-    private class Job(val later: Boolean, val number: Long, val block: () -> Unit) : Runnable, Comparable<Job> {
+    private class Job(val priority: Int, val number: Long, val block: () -> Unit) : Runnable, Comparable<Job> {
         override fun run() = block()
         override fun compareTo(other: Job): Int =
-            compareValuesBy(this, other, { it.later }, { if (it.later) -it.number else it.number })
+            compareValuesBy(this, other, { it.priority }, { if (it.priority == PREVIEW) -it.number else it.number })
     }
 
-    /** Previews last and newest first: the ones just scrolled to matter most. */
-    private fun onWorker(later: Boolean = false, block: () -> Unit) {
-        worker.execute(Job(later, order.incrementAndGet()) {
+    /** Previews newest first: the ones just scrolled to matter most. */
+    private fun onWorker(priority: Int = URGENT, block: () -> Unit) {
+        worker.execute(Job(priority, order.incrementAndGet()) {
             try {
                 block()
             } catch (error: java.net.SocketTimeoutException) {
@@ -420,7 +422,7 @@ object CameraPhotos {
             changed()
             var imported = 0
             fresh.forEachIndexed { index, photo ->
-                fetchOnWorker(app, photo, stoppable = true) { uri ->
+                fetchOnWorker(app, photo, stoppable = true, priority = IMPORT) { uri ->
                     if (uri != null) imported++
                     importing = (index + 1) to fresh.size
                     if (index == fresh.lastIndex) {
@@ -547,18 +549,28 @@ object CameraPhotos {
         val old = File(File(context.cacheDir, OLD_PREVIEWS_DIR), name)
         val handle = photo.handle
         if (handle == null || state !is State.Ready) return done(old.takeIf { it.exists() }?.readBytes())
-        // The picture on screen's preview goes first; the grid's after everything else.
-        onWorker(later = !urgent) {
-            val bytes = runCatching { ptp?.let { exifThumbnail(it, handle) } }
+        // Every change during an import binds the grid again; a tile already asked for waits for that answer.
+        val waiters = previewWaiters[photo.key]
+        if (waiters != null && !urgent) {
+            waiters.add(done)
+            return
+        }
+        previewWaiters.getOrPut(photo.key) { mutableListOf() }.add(done)
+        onWorker(if (urgent) URGENT else PREVIEW) {
+            // An urgent request may come after a grid one for the same picture had it written.
+            val bytes = runCatching { if (file.exists()) file.readBytes() else ptp?.let { exifThumbnail(it, handle) } }
                 .onFailure { if (it is java.net.SocketTimeoutException) throw it }
                 .getOrNull()
-            if (bytes != null) runCatching { file.writeBytes(bytes) }
+            if (bytes != null && !file.exists()) runCatching { file.writeBytes(bytes) }
             main.post {
                 if (state is State.Ready && importing == null) scheduleRest()
-                done(bytes)
+                previewWaiters.remove(photo.key)?.forEach { it(bytes) }
             }
         }
     }
+
+    /** Main thread only: who waits for the preview of each picture asked for. */
+    private val previewWaiters = HashMap<String, MutableList<(ByteArray?) -> Unit>>()
 
     /**
      * A preview from the head of the file. While the camera serves XApp's
@@ -611,9 +623,15 @@ object CameraPhotos {
         }
     }
 
-    private fun fetchOnWorker(context: Context, photo: Photo, stoppable: Boolean = false, done: (Uri?) -> Unit) {
+    private fun fetchOnWorker(
+        context: Context,
+        photo: Photo,
+        stoppable: Boolean = false,
+        priority: Int = URGENT,
+        done: (Uri?) -> Unit,
+    ) {
         val handle = photo.handle ?: return done(null)
-        onWorker {
+        onWorker(priority) {
             val uri = if (stoppable && stopping) null else runCatching { download(context, handle, stoppable) }
                 .onFailure {
                     Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)
@@ -704,6 +722,11 @@ object CameraPhotos {
     }
 
     // endregion
+
+    /** Worker priorities, lowest first. */
+    private const val URGENT = 0
+    private const val PREVIEW = 1
+    private const val IMPORT = 2
 
     private const val JOIN_TIMEOUT_MS = 60_000
     private const val SAVED_JOIN_TIMEOUT_MS = 60_000
