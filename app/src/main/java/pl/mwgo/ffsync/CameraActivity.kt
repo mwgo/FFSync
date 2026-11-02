@@ -39,6 +39,8 @@ class CameraActivity : ScreenActivity() {
 
     private val companionLink =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+            // A new association is only observed once watch asks for it.
+            FujifilmCamera.watch(this)
             refresh()
         }
 
@@ -216,7 +218,10 @@ class CameraActivity : ScreenActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             manager.associate(request, mainExecutor, object : android.companion.CompanionDeviceManager.Callback() {
                 override fun onAssociationPending(intentSender: android.content.IntentSender) = pending(intentSender)
-                override fun onAssociationCreated(associationInfo: android.companion.AssociationInfo) = refresh()
+                override fun onAssociationCreated(associationInfo: android.companion.AssociationInfo) {
+                    FujifilmCamera.watch(this@CameraActivity)
+                    refresh()
+                }
                 override fun onFailure(error: CharSequence?) = failed(error)
             })
         } else {

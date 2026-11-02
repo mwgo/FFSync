@@ -35,6 +35,9 @@
     <!-- With the camera as a companion device, the link to it may start from
          the background when the camera is switched on. -->
     <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <!-- The system scans for the companion camera and wakes this app when it
+         comes into range, even while the app's own scan is frozen. -->
+    <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
     <uses-feature
         android:name="android.software.companion_device_setup"
         android:required="false" />
@@ -95,6 +98,16 @@
             android:name=".CameraLinkService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- Bound by the system when the companion camera comes into range or goes. -->
+        <service
+            android:name=".CameraPresenceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
+            <intent-filter>
+                <action android:name="android.companion.CompanionDeviceService" />
+            </intent-filter>
+        </service>
 
         <!-- The background scan for the camera ends with a reboot or an update. -->
         <receiver

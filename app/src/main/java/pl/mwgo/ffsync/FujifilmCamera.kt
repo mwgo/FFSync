@@ -136,7 +136,50 @@ object FujifilmCamera {
             val result = runCatching { scanner.startScan(listOf(filter), settings, intent) }
             Log.i(Prefs.TAG, "Watching for ${prefs.cameraName} ${prefs.cameraAddress}: ${result.getOrNull() ?: result.exceptionOrNull()}")
         }
+        observe(context)
         refresh(context)
+    }
+
+    /**
+     * Has the system tell CameraPresenceService when the companion camera comes
+     * into range or goes, and stops that for any other associated device. The
+     * scan above stops while the app's process is frozen, as Samsung does soon
+     * after the app leaves the screen; the system's own scan does not.
+     */
+    private fun observe(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return
+        val manager = context.getSystemService(android.companion.CompanionDeviceManager::class.java) ?: return
+        val address = Prefs(context).cameraAddress
+        val watched = isWatched(context)
+        companions(manager).forEach { (id, mac) ->
+            val camera = watched && mac.equals(address, ignoreCase = true)
+            val result = runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.BAKLAVA && id != null) {
+                    val request = android.companion.ObservingDevicePresenceRequest.Builder().setAssociationId(id).build()
+                    if (camera) manager.startObservingDevicePresence(request) else manager.stopObservingDevicePresence(request)
+                } else {
+                    @Suppress("DEPRECATION")
+                    if (camera) manager.startObservingDevicePresence(mac) else manager.stopObservingDevicePresence(mac)
+                }
+            }
+            if (camera) Log.i(Prefs.TAG, "System watching for $mac: ${result.exceptionOrNull() ?: "ok"}")
+        }
+    }
+
+    /** This app's associated devices, by association id (from Android 13) and address. */
+    private fun companions(manager: android.companion.CompanionDeviceManager): List<Pair<Int?, String>> =
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                manager.myAssociations.mapNotNull { info -> info.deviceMacAddress?.let { info.id to it.toString() } }
+            } else {
+                @Suppress("DEPRECATION") manager.associations.map { null to it }
+            }
+        }.getOrDefault(emptyList())
+
+    /** The address of the associated device the system reports by its id. */
+    fun companionAddress(context: Context, associationId: Int): String? {
+        val manager = context.getSystemService(android.companion.CompanionDeviceManager::class.java) ?: return null
+        return companions(manager).firstOrNull { it.first == associationId }?.second
     }
 
     private fun scanner(context: Context): BluetoothLeScanner? =
