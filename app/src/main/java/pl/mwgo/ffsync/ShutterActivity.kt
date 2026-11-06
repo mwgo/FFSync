@@ -24,6 +24,8 @@ class ShutterActivity : ScreenActivity() {
 
     private lateinit var binding: ActivityShutterBinding
     private var pressed = false
+    /** Leaving the camera's Wi-Fi asked for while an import still runs: done once it stops. */
+    private var disconnecting = false
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,8 +58,9 @@ class ShutterActivity : ScreenActivity() {
                 CameraLinkService.instance?.run { shutter(true); shutter(false) }
             }
         }
+        // While on the camera's Wi-Fi the button leaves it, stopping an import first.
         binding.downloadButton.setOnClickListener {
-            if (CameraPhotos.downloading) CameraPhotos.stopImport() else importNew()
+            if (CameraPhotos.active) disconnect() else importNew()
         }
         binding.browseButton.setOnClickListener {
             startActivity(Intent(this, PhotoViewerActivity::class.java))
@@ -142,7 +145,19 @@ class ShutterActivity : ScreenActivity() {
         update()
     }
 
+    /** An import stops at the end of its chunk before the Wi-Fi is left: a cut mid-transfer upsets the camera. */
+    private fun disconnect() {
+        if (CameraPhotos.downloading) {
+            disconnecting = true
+            CameraPhotos.stopImport()
+        } else {
+            CameraPhotos.close()
+        }
+        update()
+    }
+
     private fun press(view: View, down: Boolean) {
+        if (down && CameraPhotos.active) return
         val link = CameraLinkService.instance?.takeIf { it.ready } ?: return
         if (down == pressed) return
         pressed = down
@@ -151,25 +166,40 @@ class ShutterActivity : ScreenActivity() {
     }
 
     private fun update() {
+        if (disconnecting && !CameraPhotos.downloading) {
+            disconnecting = false
+            CameraPhotos.close()
+        }
         val ready = CameraLinkService.instance?.ready == true
-        binding.shutterButton.isEnabled = ready
+        // On its Wi-Fi the camera takes no shutter.
+        val joined = CameraPhotos.active
+        binding.shutterButton.isEnabled = ready && !joined
         val importing = CameraPhotos.importing
         val photos = CameraPhotos.state
-        // Grey with the camera off: only Bluetooth, or a session already open, can reach it.
-        val reachable = ready || photos is CameraPhotos.State.Ready
         val busy = photos is CameraPhotos.State.Busy && importing == null
         val downloading = CameraPhotos.downloading
-        binding.downloadButton.isEnabled = downloading || (reachable && !busy)
-        // From the tap on, the green button is a red stop inside a ring of progress.
+        binding.downloadButton.isEnabled = ready || joined
+        // From the tap on, the green button is a red one that leaves the camera's Wi-Fi, inside a ring of progress.
         val color = when {
-            downloading -> R.color.camera_stop
+            joined || downloading -> R.color.camera_stop
             !binding.downloadButton.isEnabled -> R.color.camera_off
             else -> R.color.camera_download
         }
         binding.downloadButton.backgroundTintList = androidx.core.content.ContextCompat.getColorStateList(this, color)
-        binding.downloadButton.setIconResource(if (downloading) R.drawable.ic_stop else R.drawable.ic_download)
-        binding.downloadButton.contentDescription =
-            getString(if (downloading) R.string.photos_download_stop else R.string.photos_download_new)
+        binding.downloadButton.setIconResource(
+            when {
+                downloading -> R.drawable.ic_stop
+                joined -> R.drawable.ic_wifi_off
+                else -> R.drawable.ic_download
+            }
+        )
+        binding.downloadButton.contentDescription = getString(
+            when {
+                downloading -> R.string.photos_download_stop
+                joined -> R.string.photos_camera_disconnect
+                else -> R.string.photos_download_new
+            }
+        )
         binding.downloadProgress.visibility = if (importing != null || busy) View.VISIBLE else View.INVISIBLE
         if (importing != null) {
             binding.downloadProgress.isIndeterminate = false
@@ -184,6 +214,7 @@ class ShutterActivity : ScreenActivity() {
         binding.downloadText.text = when {
             importing != null -> getString(R.string.photos_progress, importing.first + 1, importing.second)
             busy -> getString((photos as CameraPhotos.State.Busy).step)
+            joined -> getString(R.string.photos_disconnect_short)
             else -> getString(R.string.photos_download_short)
         }
         // Offered while the camera's Wi-Fi is in range and Bluetooth does not reach it.

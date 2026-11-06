@@ -48,6 +48,7 @@
     <string name="photos_download_new">Download new photos</string>
     <string name="photos_download_short">Download</string>
     <string name="photos_download_stop">Stop downloading</string>
+    <string name="photos_disconnect_short">Disconnect</string>
     <string name="photos_progress">%1$d of %2$d</string>
     <string name="photos_trashed">Moved to trash</string>
     <string name="photos_camera_connect">Connect to the camera</string>
