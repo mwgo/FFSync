@@ -13,6 +13,11 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
+    <!-- The film on black, edge to edge. -->
+    <style name="Theme.FFSync.Player" parent="Theme.FFSync">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+
     <style name="SectionHeading" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>

@@ -12,6 +12,20 @@
         android:contentDescription="@string/title_photos"
         android:scaleType="centerCrop" />
 
+    <!-- A film, as the gallery marks one. -->
+    <ImageView
+        android:id="@+id/video"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_round_translucent"
+        android:contentDescription="@string/photos_video"
+        android:padding="4dp"
+        android:src="@drawable/ic_play"
+        android:visibility="gone"
+        app:tint="#FFFFFFFF"
+        xmlns:app="http://schemas.android.com/apk/res-auto" />
+
     <View
         android:id="@+id/dim"
         android:layout_width="match_parent"

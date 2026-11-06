@@ -59,6 +59,9 @@ class PhotoViewerActivity : ScreenActivity() {
     private var captionShown = true
     /** A picture the editor wrote over: shown again from its file, not from memory. */
     private var stale: String? = null
+
+    /** The film being brought down from the camera to be played, so a redraw does not offer to play it again. */
+    private var fetchingVideo: String? = null
     private val editor = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
         val written = result.data?.data ?: return@registerForActivityResult
         photos.firstOrNull { it.uri == written }?.let { overwritten ->
@@ -517,6 +520,7 @@ class PhotoViewerActivity : ScreenActivity() {
         private val progress: ProgressBar = view.findViewById(R.id.progress)
         private val note: TextView = view.findViewById(R.id.note)
         private val onCamera: View = view.findViewById(R.id.onCamera)
+        private val play: View = view.findViewById(R.id.play)
         private var key: String? = null
         private var full = false
         /** The full picture was asked for; a refresh need not ask again. */
@@ -527,9 +531,9 @@ class PhotoViewerActivity : ScreenActivity() {
         init {
             image.onTap = { toggleCaption() }
             image.onPinchOut = { showGrid() }
-            // Held, a picture on the phone opens in the editor.
+            // Held, a picture on the phone opens in the editor; a film does not.
             image.onLongPress = {
-                photos.firstOrNull { it.key == key }?.uri?.let { uri ->
+                photos.firstOrNull { it.key == key }?.takeUnless { it.isVideo }?.uri?.let { uri ->
                     image.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                     editor.launch(PhotoEditorActivity.intent(this@PhotoViewerActivity, uri))
                 }
@@ -557,6 +561,11 @@ class PhotoViewerActivity : ScreenActivity() {
             note.visibility = View.GONE
             progress.visibility = View.VISIBLE
             onCamera.visibility = if (photo.uri == null) View.VISIBLE else View.GONE
+            play.visibility = View.GONE
+            if (photo.isVideo) {
+                bindVideo(photo)
+                return
+            }
             val uri = photo.uri
             if (uri != null) {
                 show(photo.key, uri)
@@ -582,6 +591,59 @@ class PhotoViewerActivity : ScreenActivity() {
                 } else {
                     failed = true
                     progress.visibility = View.GONE
+                    note.visibility = View.VISIBLE
+                    note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
+                }
+            }
+        }
+
+        /** A film shows its preview under a play button, and is brought down only when asked to play, here in the app. */
+        private fun bindVideo(photo: CameraPhotos.Photo) {
+            full = photo.uri != null
+            val fetching = fetchingVideo == photo.key
+            progress.visibility = if (fetching) View.VISIBLE else View.GONE
+            play.visibility = if (fetching) View.GONE else View.VISIBLE
+            play.setOnClickListener { playVideo(photo) }
+            val uri = photo.uri
+            if (uri != null) {
+                runCatching {
+                    decoder.execute {
+                        val bitmap = runCatching { videoFrame(uri, MAX_SIDE) }.getOrNull()
+                        image.post { if (key == photo.key && bitmap != null) image.setImageBitmap(bitmap) }
+                    }
+                }
+            } else {
+                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, urgent = true) { bytes ->
+                    if (key == photo.key && image.drawable == null && bytes != null) {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(image::setImageBitmap)
+                    }
+                }
+            }
+        }
+
+        private fun playVideo(photo: CameraPhotos.Photo) {
+            val uri = photos.firstOrNull { it.key == photo.key }?.uri ?: photo.uri
+            if (uri != null) {
+                openVideo(uri)
+                return
+            }
+            if (!CameraPhotos.reachable) {
+                note.visibility = View.VISIBLE
+                note.setText(R.string.photos_switch_camera_on)
+                return
+            }
+            note.visibility = View.GONE
+            play.visibility = View.GONE
+            progress.visibility = View.VISIBLE
+            fetchingVideo = photo.key
+            CameraPhotos.fetch(this@PhotoViewerActivity, photo) { fetched ->
+                fetchingVideo = null
+                if (key != photo.key) return@fetch
+                progress.visibility = View.GONE
+                play.visibility = View.VISIBLE
+                if (fetched != null) {
+                    openVideo(fetched)
+                } else {
                     note.visibility = View.VISIBLE
                     note.setText(if (CameraPhotos.reachable) R.string.photos_download_failed else R.string.photos_switch_camera_on)
                 }
@@ -668,6 +730,7 @@ class PhotoViewerActivity : ScreenActivity() {
     private inner class Tile(view: View) : RecyclerView.ViewHolder(view) {
         private val image: ImageView = view.findViewById(R.id.tile)
         private val onCamera: View = view.findViewById(R.id.onCamera)
+        private val video: View = view.findViewById(R.id.video)
         private val check: View = view.findViewById(R.id.check)
         private val dim: View = view.findViewById(R.id.dim)
         private var key: String? = null
@@ -681,6 +744,7 @@ class PhotoViewerActivity : ScreenActivity() {
         fun bind(photo: CameraPhotos.Photo) {
             key = photo.key
             onCamera.visibility = if (photo.uri == null) View.VISIBLE else View.GONE
+            video.visibility = if (photo.isVideo) View.VISIBLE else View.GONE
             showSelection(photo)
             itemView.setOnClickListener { if (selecting) toggle(photo) else showPage(photo) }
             itemView.setOnLongClickListener {
@@ -700,7 +764,13 @@ class PhotoViewerActivity : ScreenActivity() {
                 val side = (binding.grid.width / gridLayout.spanCount).coerceAtLeast(THUMB_SIDE)
                 runCatching {
                     decoder.execute {
-                        val bitmap = runCatching { if (large) decode(uri, side * LARGE_DECODE) else thumbnail(uri) }.getOrNull()
+                        val bitmap = runCatching {
+                            when {
+                                photo.isVideo -> videoFrame(uri, if (large) side else THUMB_SIDE)
+                                large -> decode(uri, side * LARGE_DECODE)
+                                else -> thumbnail(uri)
+                            }
+                        }.getOrNull()
                         image.post { if (bitmap != null) deliver(cacheKey, bitmap, photo.key) }
                     }
                 }
@@ -716,6 +786,12 @@ class PhotoViewerActivity : ScreenActivity() {
             if (key == forKey) image.setImageBitmap(bitmap)
         }
     }
+
+    /** A frame of a film on the phone, as the gallery shows it; the decoder cannot read films. */
+    private fun videoFrame(uri: Uri, side: Int): Bitmap? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) contentResolver.loadThumbnail(uri, Size(side, side), null) else null
+
+    private fun openVideo(uri: Uri) = startActivity(VideoPlayerActivity.intent(this, uri))
 
     /** The gallery's own small copy, quick to load for a grid of them. */
     private fun thumbnail(uri: Uri): Bitmap? =

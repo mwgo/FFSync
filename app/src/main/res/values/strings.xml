@@ -47,6 +47,9 @@
     <string name="title_photos">Photos</string>
     <string name="photos_download_new">Download new photos</string>
     <string name="photos_download_short">Download</string>
+    <string name="photos_video">Film</string>
+    <string name="photos_play">Play the film</string>
+    <string name="photos_play_failed">This film cannot be played on this phone</string>
     <string name="photos_download_stop">Stop downloading</string>
     <string name="photos_disconnect_short">Disconnect</string>
     <string name="photos_progress">%1$d of %2$d</string>

@@ -36,6 +36,7 @@ class FujiPtp private constructor(private val socket: Socket) {
         val captureDate: String,
     ) {
         val isJpeg: Boolean get() = format == FORMAT_JPEG || filename.endsWith(".JPG", ignoreCase = true)
+        val isVideo: Boolean get() = format == FORMAT_QUICKTIME || isVideoName(filename)
     }
 
     /** Every operation and its answer, for the log. */
@@ -156,6 +157,17 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val CLIENT_IMAGE_VIEW_XAPP = 20
 
         const val FORMAT_JPEG = 0x3801
+        /** The camera's MOV films. */
+        const val FORMAT_QUICKTIME = 0x300D
+
+        fun isVideoName(filename: String): Boolean =
+            filename.endsWith(".MOV", ignoreCase = true) || filename.endsWith(".MP4", ignoreCase = true)
+
+        fun mimeType(filename: String): String = when {
+            filename.endsWith(".MOV", ignoreCase = true) -> "video/quicktime"
+            filename.endsWith(".MP4", ignoreCase = true) -> "video/mp4"
+            else -> "image/jpeg"
+        }
         const val CHUNK = 0x100000
 
         private const val HEADER = 12

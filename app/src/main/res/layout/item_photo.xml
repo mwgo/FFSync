@@ -9,6 +9,20 @@
         android:layout_height="match_parent"
         android:contentDescription="@string/title_photos" />
 
+    <!-- A film plays in the app's own player, brought down from the camera first if need be. -->
+    <ImageButton
+        android:id="@+id/play"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_round_translucent"
+        android:contentDescription="@string/photos_play"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_play"
+        android:visibility="gone"
+        app:tint="#FFFFFFFF"
+        xmlns:app="http://schemas.android.com/apk/res-auto" />
+
     <ProgressBar
         android:id="@+id/progress"
         android:layout_width="48dp"

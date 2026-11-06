@@ -31,7 +31,9 @@ import java.util.Locale
 object CameraPhotos {
 
     /** A picture on the camera, in this phone's gallery, or both. */
-    data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?)
+    data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?) {
+        val isVideo: Boolean get() = FujiPtp.isVideoName(filename)
+    }
 
     sealed class State {
         object Idle : State()
@@ -254,8 +256,12 @@ object CameraPhotos {
             runCatching { session.objectInfo(handle) }
                 .onFailure { Log.w(Prefs.TAG, "No info for picture $handle: ${it.message}") }
                 .getOrNull()
-        }.filter { it.isJpeg }
-        Log.i(Prefs.TAG, "Camera JPEGs: ${cameraPhotos.size}, newest ${cameraPhotos.maxByOrNull { it.captureDate }}")
+        }.filter { it.isJpeg || it.isVideo }
+        Log.i(
+            Prefs.TAG,
+            "Camera JPEGs and films: ${cameraPhotos.size}, of them films ${cameraPhotos.count { it.isVideo }}, " +
+                "newest ${cameraPhotos.maxByOrNull { it.captureDate }}",
+        )
     }
 
     /**
@@ -583,7 +589,8 @@ object CameraPhotos {
         try {
             val info = session.objectInfo(handle)
             val head = session.partial(handle, 0, THUMBNAIL_HEAD)
-            return runCatching { upright(head, info) }.getOrNull() ?: FujiPtp.embeddedJpeg(head)
+            // A film's object info gives the sensor's size, not the frame's: nothing to cut to.
+            return runCatching { if (info.isVideo) null else upright(head, info) }.getOrNull() ?: FujiPtp.embeddedJpeg(head)
         } finally {
             session.setProperty16(FujiPtp.DPC_COMPRESS, 0)
         }
@@ -650,15 +657,21 @@ object CameraPhotos {
             val info = session.objectInfo(handle)
             val prefs = Prefs(context)
             val taken = taken(info.captureDate)
+            // Films into the same folder as the photos, the camera's own, as the video collection allows.
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, info.filename)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, FujifilmCamera.picturesFolder(context))
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-                if (taken > 0) put(MediaStore.Images.Media.DATE_TAKEN, taken)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, info.filename)
+                put(MediaStore.MediaColumns.MIME_TYPE, FujiPtp.mimeType(info.filename))
+                put(MediaStore.MediaColumns.RELATIVE_PATH, FujifilmCamera.picturesFolder(context))
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                if (taken > 0) put(MediaStore.MediaColumns.DATE_TAKEN, taken)
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+            val collection = if (info.isVideo) {
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val uri = resolver.insert(collection, values)
                 ?: throw IllegalStateException("MediaStore refused ${info.filename}")
             try {
                 resolver.openOutputStream(uri)!!.use { out ->
@@ -668,12 +681,13 @@ object CameraPhotos {
                         val chunk = session.partial(handle, offset, FujiPtp.CHUNK)
                         out.write(chunk)
                         offset += chunk.size
-                        // The size in the object info is not to be trusted; a short chunk is the end.
-                        if (chunk.size < FujiPtp.CHUNK) break
+                        // A photo's size in the object info is not to be trusted; a short chunk is its end.
+                        // A film's is, and the camera cuts a film's chunks short now and then.
+                        if (if (info.isVideo) chunk.isEmpty() || offset >= info.size else chunk.size < FujiPtp.CHUNK) break
                     }
                     Log.i(Prefs.TAG, "Imported ${info.filename}, $offset bytes")
                 }
-                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             } catch (error: Exception) {
                 resolver.delete(uri, null, null)
                 throw error
