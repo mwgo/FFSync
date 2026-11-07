@@ -418,11 +418,14 @@ object CameraPhotos {
         importDone = done
         connect(app, otherwise = { if (downloading) finishImport(0) }) {
             val fresh = photos(app).filter { it.handle != null && it.uri == null }
+            // Nothing left to bring down: the camera's Wi-Fi is left at once, giving the phone its own back.
             if (fresh.isEmpty() || stopping) {
                 finishImport(0)
-                scheduleRest()
+                close()
                 return@connect
             }
+            // Asked for here, the previews go ahead of the first picture; the grid asks only once laid out again.
+            fresh.forEach { thumbnail(app, it) {} }
             importing = 0 to fresh.size
             main.removeCallbacks(rest)
             changed()
@@ -433,9 +436,8 @@ object CameraPhotos {
                     importing = (index + 1) to fresh.size
                     if (index == fresh.lastIndex) {
                         importing = null
-                        update(State.Ready(photos(app)))
-                        scheduleRest()
                         finishImport(imported)
+                        close()
                     } else {
                         changed()
                     }
@@ -639,6 +641,11 @@ object CameraPhotos {
     ) {
         val handle = photo.handle ?: return done(null)
         onWorker(priority) {
+            // Brought down meanwhile, as a picture opened during an import is.
+            History(context).uri(photo.key)?.let { uri ->
+                main.post { done(uri) }
+                return@onWorker
+            }
             val uri = if (stoppable && stopping) null else runCatching { download(context, handle, stoppable) }
                 .onFailure {
                     Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)

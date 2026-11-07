@@ -45,12 +45,14 @@
 
     <ImageView
         android:id="@+id/onCamera"
-        android:layout_width="18dp"
-        android:layout_height="18dp"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
         android:layout_gravity="bottom|end"
         android:layout_margin="4dp"
+        android:background="@drawable/bg_round_translucent"
+        android:padding="3dp"
         android:contentDescription="@string/photos_on_camera_only"
-        android:src="@drawable/ic_stat_camera"
+        android:src="@drawable/ic_eye"
         android:visibility="gone"
         app:tint="#E6FFFFFF"
         xmlns:app="http://schemas.android.com/apk/res-auto" />

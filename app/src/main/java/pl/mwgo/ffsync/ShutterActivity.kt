@@ -63,13 +63,17 @@ class ShutterActivity : ScreenActivity() {
             if (CameraPhotos.active) disconnect() else importNew()
         }
         binding.browseButton.setOnClickListener {
-            startActivity(Intent(this, PhotoViewerActivity::class.java))
+            startActivity(
+                Intent(this, PhotoViewerActivity::class.java).putExtra(PhotoViewerActivity.EXTRA_GRID, true)
+            )
         }
-        // Held, it opens straight onto the tiles.
+        // Held, it also brings down at once what is still only on the camera.
         binding.browseButton.setOnLongClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             startActivity(
-                Intent(this, PhotoViewerActivity::class.java).putExtra(PhotoViewerActivity.EXTRA_GRID, true)
+                Intent(this, PhotoViewerActivity::class.java)
+                    .putExtra(PhotoViewerActivity.EXTRA_GRID, true)
+                    .putExtra(PhotoViewerActivity.EXTRA_SYNC, true)
             )
             true
         }

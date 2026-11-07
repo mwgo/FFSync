@@ -51,8 +51,9 @@ class PhotoViewerActivity : ScreenActivity() {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
     }
     private val pageLayout by lazy { LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false) }
-    private val gridLayout by lazy { GridLayoutManager(this, TILE_SIZES.first()) }
+    private val gridLayout by lazy { GridLayoutManager(this, if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) LANDSCAPE_TILES else TILES) }
     private var photos: List<CameraPhotos.Photo> = emptyList()
+    private var syncOnOpen = false
     /** Thrown away but still undoable; out of every list meanwhile. */
     private var pendingTrash: CameraPhotos.Photo? = null
     private var undo: Snackbar? = null
@@ -68,6 +69,7 @@ class PhotoViewerActivity : ScreenActivity() {
             stale = overwritten.key
             thumbs.remove(overwritten.key)
             thumbs.remove(overwritten.key + LARGE_SUFFIX)
+            overwritten.uri?.let { tileFile(it).delete() }
             pages.notifyDataSetChanged()
             tiles.notifyDataSetChanged()
         }
@@ -129,6 +131,7 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.selectionClose.setOnClickListener { endSelection() }
         binding.selectionDownload.setOnClickListener { downloadSelection() }
         binding.selectionDelete.setOnClickListener { confirmDeleteSelection() }
+        syncOnOpen = savedInstanceState == null && intent.getBooleanExtra(EXTRA_SYNC, false)
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_GRID, false)) {
             binding.grid.visibility = View.VISIBLE
             binding.pager.visibility = View.INVISIBLE
@@ -174,8 +177,11 @@ class PhotoViewerActivity : ScreenActivity() {
         main.post(linkCheck)
         CameraPhotos.held = true
         refresh()
-        // Joined means bringing down what is still only on the camera.
-        if (CameraLinkService.instance?.ready == true) importRemaining()
+        // Held open from the shutter window: what is still only on the camera comes down at once.
+        if (syncOnOpen) {
+            syncOnOpen = false
+            importRemaining()
+        }
     }
 
     override fun onPause() {
@@ -576,6 +582,8 @@ class PhotoViewerActivity : ScreenActivity() {
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(image::setImageBitmap)
                 }
             }
+            // Behind the grid the page is laid out too; it is fetched once shown, see showPage.
+            if (binding.pager.visibility != View.VISIBLE) return
             if (!CameraPhotos.reachable) {
                 progress.visibility = View.GONE
                 note.visibility = View.VISIBLE
@@ -767,7 +775,7 @@ class PhotoViewerActivity : ScreenActivity() {
                         val bitmap = runCatching {
                             when {
                                 photo.isVideo -> videoFrame(uri, if (large) side else THUMB_SIDE)
-                                large -> decode(uri, side * LARGE_DECODE)
+                                large -> largeTile(uri, side)
                                 else -> thumbnail(uri)
                             }
                         }.getOrNull()
@@ -792,6 +800,22 @@ class PhotoViewerActivity : ScreenActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) contentResolver.loadThumbnail(uri, Size(side, side), null) else null
 
     private fun openVideo(uri: Uri) = startActivity(VideoPlayerActivity.intent(this, uri))
+
+    /**
+     * A big tile's picture, cut down from the photo once and kept on disk:
+     * decoding every whole photo again makes the grid slow to show.
+     */
+    private fun largeTile(uri: Uri, side: Int): Bitmap? {
+        val file = tileFile(uri)
+        if (file.exists()) {
+            BitmapFactory.decodeFile(file.path)?.takeIf { minOf(it.width, it.height) >= side }?.let { return it }
+        }
+        val bitmap = decode(uri, side * LARGE_DECODE) ?: return null
+        runCatching { file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, TILE_QUALITY, it) } }
+        return bitmap
+    }
+
+    private fun tileFile(uri: Uri) = java.io.File(java.io.File(cacheDir, TILES_DIR).apply { mkdirs() }, "${uri.toString().hashCode()}.jpg")
 
     /** The gallery's own small copy, quick to load for a grid of them. */
     private fun thumbnail(uri: Uri): Bitmap? =
@@ -861,6 +885,7 @@ class PhotoViewerActivity : ScreenActivity() {
     companion object {
         /** Opened onto the tiles rather than the newest picture. */
         const val EXTRA_GRID = "grid"
+        const val EXTRA_SYNC = "sync"
 
         private const val MAX_SIDE = 4096
         /** How much brighter than plain white a photo may be lit. */
@@ -872,6 +897,8 @@ class PhotoViewerActivity : ScreenActivity() {
         /** Up to this many columns a tile is big enough to show the gallery's copy blurred. */
         private const val LARGE_TILES = 3
         private const val LARGE_SUFFIX = "#large"
+        private const val TILES_DIR = "tiles"
+        private const val TILE_QUALITY = 85
         /**
          * The longest side asked of the decoder, in tiles: halved by powers of
          * two it comes out between 1.5 and 3, so the short side of a 3:2 photo
@@ -882,6 +909,7 @@ class PhotoViewerActivity : ScreenActivity() {
         private val TILE_SIZES = listOf(2, 3, 4, 6)
         /** Columns the grid opens with from a picture in landscape. */
         private const val LANDSCAPE_TILES = 4
+        private const val TILES = 3
         /** How far the fingers must close or open to change the tile size. */
         private const val PINCH_SMALLER = 0.65f
         private const val PINCH_LARGER = 1.55f
