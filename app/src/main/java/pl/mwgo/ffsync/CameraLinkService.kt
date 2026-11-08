@@ -105,7 +105,7 @@ class CameraLinkService : Service() {
             return
         }
         attempts++
-        Log.i(Prefs.TAG, "Connecting to ${prefs.cameraName} for location and time, attempt $attempts")
+        GeoLog.add(this, "Connecting to ${prefs.cameraName} for location and time, attempt $attempts")
         gatt = device.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 
@@ -182,7 +182,7 @@ class CameraLinkService : Service() {
             startForegroundCompat(status())
             return
         }
-        Log.i(Prefs.TAG, "Connected to ${prefs.cameraName}, sending location and time every ${prefs.cameraGeoInterval} s")
+        GeoLog.add(this, "Connected to ${prefs.cameraName}, sending location and time every ${prefs.cameraGeoInterval} s")
         characteristic(FujifilmGeo.LOCATION_SYNC_STATE)?.let { enqueue { subscribe(it) } }
         characteristic(FujifilmGeo.DATE_SYNC_STATE)?.let { enqueue { subscribe(it) } }
         characteristic(FujifilmGeo.LOCATION_SYNC_SETTING)?.let { enqueue { gatt?.readCharacteristic(it) == true } }
@@ -288,16 +288,26 @@ class CameraLinkService : Service() {
         when (characteristic.uuid) {
             FujifilmGeo.AP_STATE -> apState(value)
             FujifilmGeo.DATE_SYNC_STATE -> sendTime()
-            FujifilmGeo.LOCATION_SYNC_STATE -> lastFix?.takeIf { fresh(it) }?.let { sendLocation(it) }
+            FujifilmGeo.LOCATION_SYNC_STATE -> {
+                val fix = lastFix?.takeIf { fresh(it) }
+                if (fix == null) GeoLog.add(this, "Camera asked for a location, none fresh to send")
+                fix?.let { sendLocation(it) }
+            }
         }
     }
 
-    /** One round: the time at once, the location once a fix arrives. */
+    /**
+     * One round: the time at once, the location once a fix arrives. Meanwhile
+     * the phone's last known place goes first if it is recent: a camera just
+     * switched on would otherwise put its first photos where it was last told.
+     */
     private fun sync() {
         main.removeCallbacks(tick)
         if (!connected) return
         sendTime()
+        sendKnownLocation()
         locate { fix ->
+            if (fix == null) GeoLog.add(this, "No location for the camera this round")
             if (fix != null) {
                 lastFix = fix
                 sendLocation(fix)
@@ -323,7 +333,32 @@ class CameraLinkService : Service() {
     private fun sendLocation(fix: Location) {
         val target = characteristic(FujifilmGeo.LOCATION_AND_SPEED) ?: return
         val bytes = FujifilmGeo.location(fix.latitude, fix.longitude, fix.altitude, fix.speed, fix.time)
+        GeoLog.add(
+            this,
+            "Location to the camera: %.5f, %.5f ±%.0f m, %s, fixed %d s ago".format(
+                java.util.Locale.US, fix.latitude, fix.longitude, fix.accuracy, fix.provider,
+                (android.os.SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos) / 1_000_000_000,
+            ),
+        )
         enqueue { write(target, bytes) }
+    }
+
+    private fun sendKnownLocation() {
+        val manager = getSystemService(LocationManager::class.java) ?: return
+        if (!Permissions.hasCameraLocation(this) || !manager.isLocationEnabled) return
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        val age = { fix: Location -> (now - fix.elapsedRealtimeNanos) / 1_000_000 }
+        val known = manager.allProviders
+            .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+            .filter { it.hasAccuracy() && it.accuracy <= FujifilmGeo.MAX_ACCURACY_M && age(it) <= KNOWN_MAX_AGE_MS }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+        if (known == null) {
+            GeoLog.add(this, "No recent last known location to send first")
+            return
+        }
+        if ((lastFix?.elapsedRealtimeNanos ?: 0L) >= known.elapsedRealtimeNanos) return
+        lastFix = known
+        sendLocation(known)
     }
 
     private fun fresh(fix: Location): Boolean =
@@ -353,7 +388,7 @@ class CameraLinkService : Service() {
                 answered = true
                 main.removeCallbacksAndMessages(signal)
                 val good = fix?.takeIf { it.hasAccuracy() && it.accuracy <= FujifilmGeo.MAX_ACCURACY_M }
-                if (fix != null && good == null) Log.i(Prefs.TAG, "Location too rough for the camera: ${fix.accuracy} m")
+                if (fix != null && good == null) GeoLog.add(this, "Location too rough for the camera: ${fix.accuracy} m")
                 result(good)
             }
         }
@@ -373,6 +408,7 @@ class CameraLinkService : Service() {
     }
 
     private fun lost(status: Int) {
+        if (connected) GeoLog.add(this, "Lost ${prefs.cameraName}, status $status")
         val wasConnected = connected
         connected = false
         finishWifi(null)
@@ -499,6 +535,8 @@ class CameraLinkService : Service() {
         private const val RETRY_DELAY_MS = 5_000L
         private const val OPERATION_TIMEOUT_MS = 5_000L
         private const val LOCATE_TIMEOUT_MS = 30_000L
+        /** A last known place older than this is not sent ahead of a fresh fix. */
+        private const val KNOWN_MAX_AGE_MS = 120_000L
         private const val WIFI_TIMEOUT_MS = 20_000L
         private const val WIFI_RECONNECT_MS = 15_000L
         private const val WIFI_LAUNCH_ATTEMPTS = 3
