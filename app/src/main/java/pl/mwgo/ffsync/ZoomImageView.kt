@@ -14,8 +14,8 @@ import androidx.appcompat.widget.AppCompatImageView
 /**
  * A picture that fits the screen and zooms with two fingers or a double tap.
  * Zoomed in, it keeps the swipe to itself for panning; at the fitted size the
- * sideways swipe goes to the pager around it, an upward one throws the picture
- * away, and pinching further in asks for the grid.
+ * sideways swipe goes to the pager around it, an upward or downward drag is
+ * handed to the owner as it goes, and pinching further in asks for the grid.
  */
 class ZoomImageView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
     AppCompatImageView(context, attrs) {
@@ -27,8 +27,15 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
     /** A single tap, told apart from the first half of a double tap. */
     var onTap: (() -> Unit)? = null
 
-    /** The picture flicked or dragged upwards at its fitted size. */
-    var onSwipeUp: (() -> Unit)? = null
+    /**
+     * The picture dragged up or down at its fitted size, by [dy] pixels from
+     * where the finger came down, downwards positive. False ends the drag:
+     * the rest of the gesture is ignored.
+     */
+    var onVerticalDrag: ((dy: Float) -> Boolean)? = null
+
+    /** The finger lifted after a vertical drag, with its speed in pixels a second, downwards positive. */
+    var onVerticalRelease: ((dy: Float, velocity: Float) -> Unit)? = null
 
     /** A finger held still on the picture. */
     var onLongPress: (() -> Unit)? = null
@@ -39,7 +46,15 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
     private var pinchBelowFit = 1f
     /** Only a pinch begun on the whole picture leads to the grid, not one zooming back out. */
     private var pinchFromFit = false
+    /** A vertical drag at the fitted size is under way. */
     private var dragging = false
+    /** A vertical drag was ended by the owner; nothing more until the finger lifts. */
+    private var dragEnded = false
+    /** A second finger came down first: a pinch, never a vertical drag. */
+    private var pinching = false
+    private var downX = 0f
+    private var downY = 0f
+    private var velocity: android.view.VelocityTracker? = null
 
     private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -78,40 +93,70 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
         }
 
         override fun onScroll(first: MotionEvent?, event: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (scale <= 1.01f) {
-                // Upwards only, and clearly more up than sideways, which is the pager's.
-                val start = first ?: return false
-                val up = start.y - event.y
-                if (!dragging && (up < touchSlop || up < kotlin.math.abs(start.x - event.x) * 1.5f)) return false
-                dragging = true
-                translationY = -maxOf(0f, up)
-                alpha = 1f - (translationY / -height).coerceIn(0f, 0.6f)
-                return true
-            }
+            if (scale <= 1.01f) return false
             drawMatrix.postTranslate(-dx, -dy)
             clamp()
-            return true
-        }
-
-        override fun onFling(first: MotionEvent?, event: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (scale > 1.01f || vy > -FLING_UP || kotlin.math.abs(vy) < kotlin.math.abs(vx) * 1.5f) return false
-            throwUp()
             return true
         }
     })
 
     private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
 
-    /** Up and out of sight, then the owner decides what that means. */
-    private fun throwUp() {
-        dragging = false
-        animate().translationY(-height.toFloat()).alpha(0f).setDuration(180).withEndAction { onSwipeUp?.invoke() }.start()
+    private fun track(event: MotionEvent) {
+        val onScreen = MotionEvent.obtain(event).apply { setLocation(event.rawX, event.rawY) }
+        velocity?.addMovement(onScreen)
+        onScreen.recycle()
     }
 
-    /** Back into place, after an undo or a drag that did not go far enough. */
-    fun settle() {
-        dragging = false
-        animate().translationY(0f).alpha(1f).setDuration(180).start()
+    /** The picture as drawn, in the view's coordinates. */
+    fun shownBounds(): RectF? {
+        val image = drawable ?: return null
+        return RectF(0f, 0f, image.intrinsicWidth.toFloat(), image.intrinsicHeight.toFloat()).also(drawMatrix::mapRect)
+    }
+
+    /**
+     * Up or down, clearly more than sideways, which is the pager's; only at
+     * the fitted size and with one finger.
+     */
+    private fun trackVertical(event: MotionEvent) {
+        when (event.actionMasked) {
+            // On the screen, not in the view: the view itself moves with the drag.
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.rawX
+                downY = event.rawY
+                dragging = false
+                dragEnded = false
+                pinching = false
+                velocity?.recycle()
+                velocity = android.view.VelocityTracker.obtain()
+                track(event)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> if (!dragging) pinching = true
+            MotionEvent.ACTION_MOVE -> {
+                track(event)
+                if (dragEnded || pinching || scale > 1.01f || event.pointerCount > 1) return
+                val dy = event.rawY - downY
+                if (!dragging) {
+                    if (kotlin.math.abs(dy) < touchSlop || kotlin.math.abs(dy) < kotlin.math.abs(event.rawX - downX) * 1.5f) return
+                    dragging = true
+                    // From here the drag counts from where it was recognised, so the picture does not jump.
+                    downY += if (dy > 0) touchSlop else -touchSlop
+                }
+                if (onVerticalDrag?.invoke(event.rawY - downY) == false) {
+                    dragging = false
+                    dragEnded = true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (dragging) {
+                    velocity?.computeCurrentVelocity(1000)
+                    onVerticalRelease?.invoke(event.rawY - downY, velocity?.yVelocity ?: 0f)
+                }
+                dragging = false
+                velocity?.recycle()
+                velocity = null
+            }
+        }
     }
 
     init {
@@ -131,13 +176,16 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaler.onTouchEvent(event)
-        val handled = gestures.onTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            if (dragging && !handled) {
-                if (-translationY > height * THROW_FRACTION) throwUp() else settle()
-            }
+        trackVertical(event)
+        // A drag is not a tap or a long press.
+        if (dragging || dragEnded) {
+            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+            gestures.onTouchEvent(cancel)
+            cancel.recycle()
+        } else {
+            gestures.onTouchEvent(event)
         }
-        parent?.requestDisallowInterceptTouchEvent(scale > 1.01f || event.pointerCount > 1 || dragging)
+        parent?.requestDisallowInterceptTouchEvent(scale > 1.01f || event.pointerCount > 1 || dragging || dragEnded)
         return true
     }
 
@@ -188,7 +236,5 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
         const val MAX_ZOOM = 8f
         const val DOUBLE_TAP_ZOOM = 3f
         const val PINCH_TO_GRID = 0.75f
-        const val FLING_UP = 2500f
-        const val THROW_FRACTION = 0.3f
     }
 }

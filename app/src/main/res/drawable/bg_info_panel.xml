@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The sheet of a photo's details, rising from the bottom. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#F2202124" />
+    <corners
+        android:topLeftRadius="20dp"
+        android:topRightRadius="20dp" />
+</shape>

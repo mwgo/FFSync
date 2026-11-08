@@ -34,7 +34,8 @@ import java.util.concurrent.Executors
 
 /**
  * The camera's pictures, newest first, one per screen: swipe for older ones,
- * pinch or double tap to zoom, flick up to throw one away. Pinched in past its
+ * pinch or double tap to zoom, drag down to throw one away, drag up for its
+ * details. Pinched in past its
  * whole size, a picture gives way to tiles under their dates, two, four or six
  * to a row.
  * A picture not imported yet is imported as soon as it is shown, its small
@@ -86,6 +87,19 @@ class PhotoViewerActivity : ScreenActivity() {
     private val leaveSelection = object : androidx.activity.OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = endSelection()
     }
+    /** Which way the picture under the finger is being dragged: up for details, down to the trash, 0 not at all. */
+    private var dragWay = 0
+    /** How far the details are pulled up, 0 to 1, and the picture they are of. */
+    private var infoProgress = 0f
+    private var infoImage: ZoomImageView? = null
+    private var infoAnimator: android.animation.ValueAnimator? = null
+    /** On its way into the trash: a redraw meanwhile must not stop it there. */
+    private var droppingImage: View? = null
+    /** A refresh put off while a picture was being dragged, done once it is let go. */
+    private var refreshWaiting = false
+    private val leaveInfo = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = closeInfo()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,8 +142,11 @@ class PhotoViewerActivity : ScreenActivity() {
             }
         })
         onBackPressedDispatcher.addCallback(this, leaveSelection)
+        onBackPressedDispatcher.addCallback(this, leaveInfo)
+        binding.infoScrim.setOnClickListener { closeInfo() }
         binding.selectionClose.setOnClickListener { endSelection() }
         binding.selectionDownload.setOnClickListener { downloadSelection() }
+        binding.selectionShare.setOnClickListener { shareSelection() }
         binding.selectionDelete.setOnClickListener { confirmDeleteSelection() }
         syncOnOpen = savedInstanceState == null && intent.getBooleanExtra(EXTRA_SYNC, false)
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_GRID, false)) {
@@ -210,10 +227,20 @@ class PhotoViewerActivity : ScreenActivity() {
     }
 
     private fun refresh() {
+        // A redraw would take the picture from under the finger, or from the corner over its details.
+        if (dragWay != 0 || droppingImage != null || infoImage != null) {
+            refreshWaiting = true
+            return
+        }
+        refreshWaiting = false
         val current = currentPhoto()?.key
-        photos = CameraPhotos.photos(this).filter { it.key != pendingTrash?.key }
-        pages.notifyDataSetChanged()
-        tiles.build(photos)
+        val fresh = CameraPhotos.photos(this).filter { it.key != pendingTrash?.key }
+        // Unchanged, the pages are left alone: rebinding one shows its spinner again while it decodes.
+        if (fresh != photos) {
+            photos = fresh
+            pages.notifyDataSetChanged()
+            tiles.build(photos)
+        }
         current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
         val note = when (val state = CameraPhotos.state) {
             is CameraPhotos.State.Busy -> getString(state.step)
@@ -350,6 +377,253 @@ class PhotoViewerActivity : ScreenActivity() {
 
     // endregion
 
+    // region Dragging a picture
+
+    /** The picture follows the finger, up into the corner over its details or down towards the trash. */
+    private fun dragPicture(image: ZoomImageView, photo: CameraPhotos.Photo?, dy: Float): Boolean {
+        if (photo == null || infoAnimator?.isRunning == true) return false
+        if (dragWay == 0) {
+            dragWay = if (dy < 0) UP else DOWN
+            if (dragWay == UP) prepareInfo(image, photo)
+        }
+        if (dragWay == UP) {
+            setInfoProgress(image, (-dy / infoDistance()).coerceIn(0f, 1f))
+            return true
+        }
+        return pullToTrash(image, photo, maxOf(0f, dy))
+    }
+
+    private fun releasePicture(image: ZoomImageView, dy: Float, velocity: Float) {
+        val way = dragWay
+        dragWay = 0
+        if (way == DOWN && refreshWaiting) refresh()
+        if (way == UP) {
+            animateInfo(image, if (infoProgress > INFO_OPEN_AT || velocity < -INFO_FLING) 1f else 0f)
+        } else if (way == DOWN) {
+            // Not far enough: back into place, without carrying on the finger's speed.
+            image.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(ANIMATION_MS).start()
+            binding.trashTarget.animate().alpha(0f).scaleX(TRASH_TARGET_SMALL).scaleY(TRASH_TARGET_SMALL).setDuration(ANIMATION_MS).start()
+        }
+    }
+
+    /**
+     * The further the picture goes, the harder it pulls back, until it gives
+     * and drops into the trash with the finger still down.
+     */
+    private fun pullToTrash(image: ZoomImageView, photo: CameraPhotos.Photo, dy: Float): Boolean {
+        val snapAt = binding.root.height * TRASH_SNAP
+        val progress = (dy / snapAt).coerceIn(0f, 1f)
+        val travel = snapAt * TRASH_TRAVEL
+        image.translationY = travel * (1f - kotlin.math.exp(-dy / travel))
+        val shrink = 1f - TRASH_SHRINK * progress
+        image.scaleX = shrink
+        image.scaleY = shrink
+        binding.trashTarget.apply {
+            alpha = progress
+            val grow = TRASH_TARGET_SMALL + (1f - TRASH_TARGET_SMALL) * progress
+            scaleX = grow
+            scaleY = grow
+        }
+        if (progress < 1f) return true
+        dropIntoTrash(image, photo)
+        return false
+    }
+
+    private fun dropIntoTrash(image: ZoomImageView, photo: CameraPhotos.Photo) {
+        dragWay = 0
+        droppingImage = image
+        image.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+        val target = binding.trashTarget
+        val tint = target.backgroundTintList
+        target.backgroundTintList = android.content.res.ColorStateList.valueOf(TRASH_RED)
+        val targetX = target.left + target.width / 2f - image.width / 2f
+        val targetY = target.top + target.height / 2f - image.height / 2f
+        image.animate()
+            .translationX(targetX).translationY(targetY)
+            .scaleX(TRASH_GONE).scaleY(TRASH_GONE).alpha(0.4f)
+            .setInterpolator(android.view.animation.AccelerateInterpolator())
+            .setDuration(TRASH_DROP_MS)
+            .withEndAction {
+                image.animate().setInterpolator(null)
+                droppingImage = null
+                resetPicture(image)
+                target.animate().scaleX(TRASH_TARGET_BUMP).scaleY(TRASH_TARGET_BUMP).setDuration(TRASH_DROP_MS / 2).withEndAction {
+                    target.animate().alpha(0f).scaleX(TRASH_TARGET_SMALL).scaleY(TRASH_TARGET_SMALL).setDuration(ANIMATION_MS)
+                        .withEndAction { target.backgroundTintList = tint }.start()
+                }.start()
+                throwAway(photo)
+            }
+            .start()
+    }
+
+    private fun resetPicture(image: View) {
+        image.animate().cancel()
+        image.translationX = 0f
+        image.translationY = 0f
+        image.scaleX = 1f
+        image.scaleY = 1f
+        image.alpha = 1f
+    }
+
+    private fun infoDistance() = binding.root.height * INFO_DISTANCE
+
+    /** The details read, the sheet laid out below the screen ready to come up. */
+    private fun prepareInfo(image: ZoomImageView, photo: CameraPhotos.Photo) {
+        infoImage = image
+        binding.infoRows.removeAllViews()
+        addInfoRow(getString(R.string.info_name), photo.filename)
+        photo.takeIf { it.taken > 0 }?.let {
+            addInfoRow(getString(R.string.info_taken), DateUtils.formatDateTime(this, it.taken, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME))
+        }
+        val uri = photo.uri
+        if (uri == null) {
+            addInfoRow(getString(R.string.info_where), getString(R.string.info_on_camera))
+        } else {
+            runCatching {
+                decoder.execute {
+                    val details = runCatching { PhotoDetails.read(this, uri) }.getOrNull()
+                    binding.root.post { if (infoImage === image && details != null) showDetails(photo, details) }
+                }
+            }
+        }
+        val insets = androidx.core.view.ViewCompat.getRootWindowInsets(binding.root)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        binding.infoRows.updatePadding(bottom = dp(12) + (insets?.bottom ?: 0))
+        binding.infoLayer.visibility = View.VISIBLE
+        fitInfoPanel(image)
+        binding.infoPanel.translationY = binding.root.height.toFloat()
+    }
+
+    private fun showDetails(photo: CameraPhotos.Photo, details: PhotoDetails) {
+        details.camera?.let { addInfoRow(getString(R.string.info_camera), it) }
+        details.lens?.let { addInfoRow(getString(R.string.info_lens), it) }
+        details.exposure?.let { addInfoRow(getString(R.string.info_exposure), it) }
+        details.focal?.let { focal ->
+            addInfoRow(getString(R.string.info_focal), details.focal35?.let { getString(R.string.info_focal_equivalent, focal, it) } ?: focal)
+        }
+        details.size?.let { addInfoRow(getString(R.string.info_size), it) }
+        details.location?.let { (lat, lon) ->
+            val text = String.format(java.util.Locale.US, "%.5f, %.5f", lat, lon)
+            addInfoRow(getString(R.string.info_location), text, R.drawable.ic_place) { openMap(lat, lon, photo.filename) }
+        }
+        infoImage?.let(::fitInfoPanel)
+        // Grown by the rows read later: kept at the same place in its travel.
+        binding.infoPanel.post { infoImage?.let { setInfoProgress(it, infoProgress) } }
+    }
+
+    private fun addInfoRow(label: String, value: String, icon: Int? = null, onClick: (() -> Unit)? = null) {
+        val row = layoutInflater.inflate(R.layout.item_info, binding.infoRows, false)
+        row.findViewById<TextView>(R.id.label).text = label
+        row.findViewById<TextView>(R.id.value).apply {
+            text = value
+            if (onClick != null) setTextColor(LINK_BLUE)
+        }
+        row.findViewById<ImageView>(R.id.icon).apply {
+            visibility = if (icon != null) View.VISIBLE else View.GONE
+            icon?.let(::setImageResource)
+        }
+        if (onClick != null) {
+            row.isClickable = true
+            row.isFocusable = true
+            row.contentDescription = getString(R.string.info_location_open)
+            row.setOnClickListener { onClick() }
+        } else {
+            row.background = null
+        }
+        binding.infoRows.addView(row)
+    }
+
+    /** The sheet no taller than the room below the small picture in the corner. */
+    private fun fitInfoPanel(image: ZoomImageView) {
+        val room = binding.root.height - miniBottom(image) - dp(12)
+        binding.infoPanel.layoutParams = binding.infoPanel.layoutParams.apply {
+            binding.infoRows.measure(
+                View.MeasureSpec.makeMeasureSpec(binding.root.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            height = if (binding.infoRows.measuredHeight > room) room.toInt() else ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+    }
+
+    private fun miniScale(bounds: android.graphics.RectF) = dp(INFO_MINI_DP) / maxOf(bounds.width(), bounds.height(), 1f)
+
+    private fun miniTop(): Float {
+        val insets = androidx.core.view.ViewCompat.getRootWindowInsets(binding.root)
+            ?.getInsets(WindowInsetsCompat.Type.displayCutout())
+        return (insets?.top ?: 0) + dp(16).toFloat()
+    }
+
+    private fun miniBottom(image: ZoomImageView): Float {
+        val bounds = image.shownBounds() ?: return miniTop()
+        return miniTop() + bounds.height() * miniScale(bounds)
+    }
+
+    /**
+     * Partway between the whole picture and a small one in the top right
+     * corner, with the details coming up from the bottom as far.
+     */
+    private fun setInfoProgress(image: ZoomImageView, progress: Float) {
+        infoProgress = progress
+        val bounds = image.shownBounds() ?: android.graphics.RectF(0f, 0f, image.width.toFloat(), image.height.toFloat())
+        val mini = miniScale(bounds)
+        val scale = 1f + (mini - 1f) * progress
+        val width = image.width / 2f
+        val height = image.height / 2f
+        val toX = image.width - dp(16) - bounds.width() * mini / 2
+        val toY = miniTop() + bounds.height() * mini / 2
+        val x = bounds.centerX() + (toX - bounds.centerX()) * progress
+        val y = bounds.centerY() + (toY - bounds.centerY()) * progress
+        image.pivotX = width
+        image.pivotY = height
+        image.scaleX = scale
+        image.scaleY = scale
+        image.translationX = x - width - (bounds.centerX() - width) * scale
+        image.translationY = y - height - (bounds.centerY() - height) * scale
+        val panel = binding.infoPanel
+        panel.translationY = (1f - progress) * (panel.height.takeIf { it > 0 } ?: binding.root.height)
+        listOf(binding.caption, binding.cameraLinkBox).forEach { it.alpha = 1f - progress }
+    }
+
+    private fun animateInfo(image: ZoomImageView, to: Float) {
+        infoAnimator?.cancel()
+        infoAnimator = android.animation.ValueAnimator.ofFloat(infoProgress, to).apply {
+            duration = (INFO_ANIMATION_MS * kotlin.math.abs(to - infoProgress)).toLong().coerceAtLeast(1)
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { setInfoProgress(image, it.animatedValue as Float) }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (to == 0f) {
+                        binding.infoLayer.visibility = View.GONE
+                        resetPicture(image)
+                        infoImage = null
+                        if (refreshWaiting) refresh()
+                    }
+                    leaveInfo.isEnabled = to == 1f
+                }
+            })
+            start()
+        }
+    }
+
+    private fun closeInfo() {
+        infoImage?.let { animateInfo(it, 0f) } ?: run { binding.infoLayer.visibility = View.GONE }
+    }
+
+    /** The place on the phone's map app, or on the web map without one. */
+    private fun openMap(lat: Double, lon: Double, label: String) {
+        val point = String.format(java.util.Locale.US, "%.6f,%.6f", lat, lon)
+        val geo = Uri.parse("geo:$point?q=$point(${Uri.encode(label)})")
+        runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, geo)) }.onFailure {
+            runCatching {
+                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$point")))
+            }
+        }
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    // endregion
+
     // region Selection
 
     private fun startSelection(photo: CameraPhotos.Photo) {
@@ -415,16 +689,20 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         val chosen = selectedPhotos()
         binding.selectionDownload.isEnabled = progress == null && CameraPhotos.reachable && chosen.any { it.uri == null }
+        binding.selectionShare.isEnabled = progress == null && chosen.any { it.uri != null || CameraPhotos.reachable }
         binding.selectionDelete.isEnabled = progress == null && chosen.isNotEmpty()
-        listOf(binding.selectionDownload, binding.selectionDelete).forEach { it.alpha = if (it.isEnabled) 1f else 0.38f }
+        listOf(binding.selectionDownload, binding.selectionShare, binding.selectionDelete).forEach { it.alpha = if (it.isEnabled) 1f else 0.38f }
     }
 
     private fun selectedPhotos() = photos.filter { it.key in selected }
 
     /** The selected pictures not on the phone yet, one after the other. */
-    private fun downloadSelection() {
+    private fun downloadSelection(then: (() -> Unit)? = null) {
         val wanted = selectedPhotos().filter { it.uri == null }
-        if (wanted.isEmpty()) return
+        if (wanted.isEmpty()) {
+            then?.invoke()
+            return
+        }
         downloadingSelection = 0 to wanted.size
         updateSelectionBar()
         updateCameraLink()
@@ -436,11 +714,51 @@ class PhotoViewerActivity : ScreenActivity() {
                     downloadingSelection = null
                     updateCameraLink()
                     endSelection()
+                    then?.invoke()
                 } else {
                     updateSelectionBar()
                 }
             }
         }
+    }
+
+    /**
+     * The selected pictures to another app. Those still only on the camera
+     * come down first while it is reachable; otherwise they are left out.
+     */
+    private fun shareSelection() {
+        val keys = selected.toList()
+        val share = {
+            // Read again: the ones just brought down have their files only now.
+            val chosen = CameraPhotos.photos(this).filter { it.key in keys }
+            val uris = chosen.mapNotNull { it.uri }
+            if (uris.size < chosen.size) {
+                Snackbar.make(binding.root, getString(R.string.photos_share_skipped, chosen.size - uris.size), Snackbar.LENGTH_LONG).show()
+            }
+            if (uris.isNotEmpty()) share(uris, chosen.filter { it.uri != null })
+        }
+        if (CameraPhotos.reachable) downloadSelection(share) else share()
+    }
+
+    private fun share(uris: List<Uri>, shared: List<CameraPhotos.Photo>) {
+        val type = when {
+            shared.all { it.isVideo } -> "video/*"
+            shared.none { it.isVideo } -> "image/jpeg"
+            else -> "*/*"
+        }
+        val intent = if (uris.size == 1) {
+            android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uris[0])
+        } else {
+            android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE)
+                .putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(uris))
+        }
+        intent.type = type
+        // Each picture readable by the app chosen, which the clip data carries for a list of them.
+        intent.clipData = android.content.ClipData.newRawUri(null, uris[0]).apply {
+            uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
+        }
+        intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(android.content.Intent.createChooser(intent, null))
     }
 
     /** Asked first: off the camera's card there is no undo. */
@@ -544,11 +862,8 @@ class PhotoViewerActivity : ScreenActivity() {
                     editor.launch(PhotoEditorActivity.intent(this@PhotoViewerActivity, uri))
                 }
             }
-            image.onSwipeUp = {
-                photos.firstOrNull { it.key == key }?.let(::throwAway)
-                image.translationY = 0f
-                image.alpha = 1f
-            }
+            image.onVerticalDrag = { dy -> dragPicture(image, photos.firstOrNull { it.key == key }, dy) }
+            image.onVerticalRelease = { dy, velocity -> releasePicture(image, dy, velocity) }
         }
 
         fun bind(photo: CameraPhotos.Photo) {
@@ -562,8 +877,7 @@ class PhotoViewerActivity : ScreenActivity() {
             full = false
             requested = false
             failed = false
-            image.translationY = 0f
-            image.alpha = 1f
+            if (infoImage !== image && droppingImage !== image) resetPicture(image)
             note.visibility = View.GONE
             progress.visibility = View.VISIBLE
             onCamera.visibility = if (photo.uri == null) View.VISIBLE else View.GONE
@@ -915,6 +1229,25 @@ class PhotoViewerActivity : ScreenActivity() {
         private const val PINCH_LARGER = 1.55f
         private const val ANIMATION_MS = 220L
         private const val SELECTION = "selection"
+        private const val UP = -1
+        private const val DOWN = 1
+        /** How far down, as part of the screen, the finger goes before the picture drops into the trash. */
+        private const val TRASH_SNAP = 0.3f
+        /** How far the picture itself goes at most, as part of the finger's way: the pull back. */
+        private const val TRASH_TRAVEL = 0.5f
+        private const val TRASH_SHRINK = 0.15f
+        private const val TRASH_GONE = 0.05f
+        private const val TRASH_TARGET_SMALL = 0.6f
+        private const val TRASH_TARGET_BUMP = 1.2f
+        private const val TRASH_DROP_MS = 200L
+        private val TRASH_RED = android.graphics.Color.rgb(0xD9, 0x30, 0x25)
+        private val LINK_BLUE = android.graphics.Color.rgb(0x8A, 0xB4, 0xF8)
+        /** How far up, as part of the screen, brings the details all the way. */
+        private const val INFO_DISTANCE = 0.4f
+        private const val INFO_OPEN_AT = 0.3f
+        private const val INFO_FLING = 1500f
+        private const val INFO_ANIMATION_MS = 300L
+        private const val INFO_MINI_DP = 120
         private const val DAY = 0
         private const val TILE = 1
     }

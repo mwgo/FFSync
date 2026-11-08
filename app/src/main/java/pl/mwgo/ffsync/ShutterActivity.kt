@@ -126,6 +126,10 @@ class ShutterActivity : ScreenActivity() {
             openSettings()
             true
         }
+        R.id.action_trash -> {
+            startActivity(Intent(this, TrashActivity::class.java))
+            true
+        }
         else -> super.onOptionsItemSelected(item)
     }
 

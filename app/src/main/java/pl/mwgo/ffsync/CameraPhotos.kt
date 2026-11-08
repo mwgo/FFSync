@@ -282,7 +282,7 @@ object CameraPhotos {
         val json = runCatching { JSONObject(File(context.filesDir, LISTING_FILE).readText()) }.getOrNull() ?: return emptyList()
         return json.keys().asSequence().map { key ->
             val entry = json.getJSONObject(key)
-            Photo(key, null, entry.optString("name"), entry.optLong("taken"), null)
+            Photo(key, null, entry.optString("name"), takenOf(key, entry), null)
         }.toList()
     }
 
@@ -300,7 +300,7 @@ object CameraPhotos {
         gone.forEach { info ->
             val code = runCatching { session.transact(FujiPtp.OC_DELETE_OBJECT, info.handle).code }.getOrNull()
             Log.i(Prefs.TAG, "Deleted ${info.filename} on the camera, thrown away before: ${code?.let { "0x%04X".format(it) }}")
-            if (code == FujiPtp.RC_OK) history.remove(key(address, info))
+            if (code == FujiPtp.RC_OK) history.offCard(key(address, info))
         }
         cameraPhotos = cameraPhotos - gone.toSet()
     }
@@ -405,7 +405,7 @@ object CameraPhotos {
             .filter { it.key !in store.trashed() }
         val keys = onCamera.map { it.key }.toSet()
         val onlyHere = store.all().filterKeys { it !in keys }.map { (key, entry) ->
-            Photo(key, null, entry.optString("name"), entry.optLong("taken"), Uri.parse(entry.optString("uri")))
+            Photo(key, null, entry.optString("name"), takenOf(key, entry), Uri.parse(entry.optString("uri")))
         }
         return (onCamera + onlyHere).sortedByDescending { it.taken }
     }
@@ -508,29 +508,70 @@ object CameraPhotos {
      */
     fun trash(context: Context, photo: Photo) {
         val app = context.applicationContext
-        photo.uri?.let { uri ->
+        // Below Android 11 there is no trash: the copy is deleted and cannot come back.
+        val kept = photo.uri?.takeIf { uri ->
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
                     app.contentResolver.update(uri, values, null, null)
+                    true
                 } else {
                     app.contentResolver.delete(uri, null, null)
+                    false
                 }
-            }.onFailure { Log.w(Prefs.TAG, "Could not trash ${photo.filename}", it) }
+            }.onFailure { Log.w(Prefs.TAG, "Could not trash ${photo.filename}", it) }.getOrDefault(false)
         }
         val handle = photo.handle
         // Remembered either way: not imported again, and off the card at the next session.
-        History(app).trash(photo.key, photo.filename, photo.taken)
+        History(app).trash(photo.key, photo.filename, photo.taken, kept)
         if (handle != null && state is State.Ready) {
             cameraPhotos = cameraPhotos.filter { it.handle != handle }
             onWorker {
                 val answer = runCatching { ptp?.transact(FujiPtp.OC_DELETE_OBJECT, handle)?.code }
                 Log.i(Prefs.TAG, "Deleted ${photo.filename} on the camera: ${answer.getOrNull()?.let { "0x%04X".format(it) } ?: answer.exceptionOrNull()}")
-                if (answer.getOrNull() == FujiPtp.RC_OK) History(app).remove(photo.key)
+                if (answer.getOrNull() == FujiPtp.RC_OK) History(app).offCard(photo.key)
             }
             scheduleRest()
         }
         update(if (state is State.Ready) State.Ready(photos(app)) else state)
+    }
+
+    /** The pictures in the phone's trash that the app put there, newest first; ones the trash has emptied are forgotten. */
+    fun trashed(context: Context): List<Photo> {
+        val history = History(context)
+        return history.trashedCopies().mapNotNull { (key, entry) ->
+            val uri = Uri.parse(entry.optString("uri"))
+            if (!inTrash(context, uri)) {
+                history.remove(key)
+                return@mapNotNull null
+            }
+            Photo(key, null, entry.optString("name"), takenOf(key, entry), uri)
+        }.sortedByDescending { it.taken }
+    }
+
+    private fun inTrash(context: Context, uri: Uri): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val args = android.os.Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { it.count > 0 } ?: false
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Out of the phone's trash and back among the pictures. The camera's copy
+     * comes back only if it was still on the card; then it is simply not deleted.
+     */
+    fun restore(context: Context, photo: Photo) {
+        val app = context.applicationContext
+        val uri = photo.uri ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val done = runCatching {
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 0) }
+            app.contentResolver.update(uri, values, null, null) > 0
+        }.onFailure { Log.w(Prefs.TAG, "Could not restore ${photo.filename}", it) }.getOrDefault(false)
+        if (!done) return
+        History(app).add(photo.key, uri, photo.filename, photo.taken)
+        main.post { if (state is State.Ready) update(State.Ready(photos(app))) else changed() }
     }
 
     /**
@@ -646,6 +687,11 @@ object CameraPhotos {
                 main.post { done(uri) }
                 return@onWorker
             }
+            // Thrown away while it waited: not brought down at all.
+            if (photo.key in History(context).trashed()) {
+                main.post { done(null) }
+                return@onWorker
+            }
             val uri = if (stoppable && stopping) null else runCatching { download(context, handle, stoppable) }
                 .onFailure {
                     Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)
@@ -699,7 +745,23 @@ object CameraPhotos {
                 resolver.delete(uri, null, null)
                 throw error
             }
-            History(context).add(key(prefs.cameraAddress, info), uri, info.filename, taken)
+            val key = key(prefs.cameraAddress, info)
+            val history = History(context)
+            if (key in history.trashed()) {
+                // Thrown away while it came down: its copy goes to the trash too, not back among the pictures.
+                val kept = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }, null, null)
+                        true
+                    } else {
+                        resolver.delete(uri, null, null)
+                        false
+                    }
+                }.getOrDefault(false)
+                history.trash(key, info.filename, taken, uri.takeIf { kept })
+            } else {
+                history.add(key, uri, info.filename, taken)
+            }
             return uri
         } finally {
             runCatching { session.setProperty16(FujiPtp.DPC_COMPRESS, 0) }
@@ -709,10 +771,19 @@ object CameraPhotos {
     /** What makes a picture the same one again, as XApp keys it: date and file name, per camera. */
     private fun key(address: String, info: FujiPtp.ObjectInfo) = "$address|${info.captureDate}|${info.filename}"
 
-    /** "20261101T105400" in the camera's local time. */
+    /**
+     * "20261101T105400" in UTC: the camera's EXIF has the same moment in its
+     * local time, with the offset beside it.
+     */
     internal fun taken(captureDate: String): Long =
-        runCatching { SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US).parse(captureDate.take(15))!!.time }
-            .getOrDefault(0L)
+        runCatching {
+            SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+                .parse(captureDate.take(15))!!.time
+        }.getOrDefault(0L)
+
+    /** From the camera's own date in the key where there is one: what was stored before was read as local time. */
+    private fun takenOf(key: String, entry: JSONObject): Long =
+        key.split('|').takeIf { it.size == 3 }?.get(1)?.let(::taken)?.takeIf { it > 0 } ?: entry.optLong("taken")
 
     /** What was imported, and where it went, so nothing is imported twice. */
     private class History(context: Context) {
@@ -727,9 +798,21 @@ object CameraPhotos {
 
         fun trashed(): Set<String> = json.keys().asSequence().filter { json.getJSONObject(it).optBoolean("trashed") }.toSet()
 
-        fun trash(key: String, name: String, taken: Long) {
-            json.put(key, JSONObject().put("trashed", true).put("name", name).put("taken", taken))
+        /** [uri] is the copy in the phone's trash, kept so it can be restored. */
+        fun trash(key: String, name: String, taken: Long, uri: Uri?) {
+            val entry = JSONObject().put("trashed", true).put("name", name).put("taken", taken)
+            uri?.let { entry.put("uri", it.toString()) }
+            json.put(key, entry)
             synchronized(CameraPhotos) { file.writeText(json.toString()) }
+        }
+
+        fun trashedCopies(): Map<String, JSONObject> = json.keys().asSequence().associateWith { json.getJSONObject(it) }
+            .filterValues { it.optBoolean("trashed") && it.has("uri") }
+
+        /** Deleted from the camera's card: still remembered while its copy is in the phone's trash. */
+        fun offCard(key: String) {
+            if (json.optJSONObject(key)?.has("uri") == true) return
+            remove(key)
         }
 
         fun remove(key: String) {

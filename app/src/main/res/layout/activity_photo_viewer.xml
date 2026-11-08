@@ -84,6 +84,15 @@
             app:tint="#FF81C995" />
 
         <ImageButton
+            android:id="@+id/selectionShare"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_share_selected"
+            android:src="@drawable/ic_share"
+            app:tint="#FF8AB4F8" />
+
+        <ImageButton
             android:id="@+id/selectionDelete"
             android:layout_width="48dp"
             android:layout_height="48dp"
@@ -92,6 +101,21 @@
             android:src="@drawable/ic_delete"
             app:tint="#FFF28B82" />
     </LinearLayout>
+
+    <!-- Where a picture dragged down goes; shows as the drag gets near. -->
+    <ImageView
+        android:id="@+id/trashTarget"
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="56dp"
+        android:alpha="0"
+        android:background="@drawable/bg_round_translucent"
+        android:backgroundTint="#B3000000"
+        android:contentDescription="@string/photos_drop_to_trash"
+        android:padding="16dp"
+        android:src="@drawable/ic_delete"
+        app:tint="#FFFFFFFF" />
 
     <TextView
         android:id="@+id/stateText"
@@ -138,5 +162,41 @@
             app:indicatorSize="50dp"
             app:trackColor="#33FFFFFF"
             app:trackThickness="3dp" />
+    </FrameLayout>
+
+    <!--
+        A picture's details, pulled up from under it while the picture shrinks
+        into the top corner. A tap above the sheet puts the picture back.
+    -->
+    <FrameLayout
+        android:id="@+id/infoLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <View
+            android:id="@+id/infoScrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/info_close" />
+
+        <androidx.core.widget.NestedScrollView
+            android:id="@+id/infoPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:background="@drawable/bg_info_panel"
+            android:clickable="true"
+            android:focusable="true">
+
+            <LinearLayout
+                android:id="@+id/infoRows"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="20dp"
+                android:paddingBottom="12dp" />
+        </androidx.core.widget.NestedScrollView>
     </FrameLayout>
 </FrameLayout>

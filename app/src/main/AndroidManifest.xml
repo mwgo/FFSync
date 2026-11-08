@@ -77,6 +77,12 @@
             android:parentActivityName=".ShutterActivity" />
 
         <activity
+            android:name=".TrashActivity"
+            android:exported="false"
+            android:label="@string/title_trash"
+            android:parentActivityName=".ShutterActivity" />
+
+        <activity
             android:name=".VideoPlayerActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false"
