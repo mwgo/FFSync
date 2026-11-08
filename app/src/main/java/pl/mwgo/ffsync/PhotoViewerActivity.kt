@@ -266,7 +266,7 @@ class PhotoViewerActivity : ScreenActivity() {
      */
     private fun importRemaining() {
         if (CameraPhotos.downloading) return
-        CameraPhotos.importNew(this) { _, stopped ->
+        CameraPhotos.importNew(this, previewsFirst = true) { _, stopped ->
             if (stopped) CameraPhotos.close()
             refresh()
         }

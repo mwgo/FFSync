@@ -410,8 +410,12 @@ object CameraPhotos {
         return (onCamera + onlyHere).sortedByDescending { it.taken }
     }
 
-    /** Imports every picture on the camera that was never imported, newest first. */
-    fun importNew(context: Context, done: (imported: Int, stopped: Boolean) -> Unit) {
+    /**
+     * Imports every picture on the camera that was never imported, newest first.
+     * [previewsFirst] for the gallery, which shows the previews while the
+     * pictures come down; the shutter window's download wants only the pictures.
+     */
+    fun importNew(context: Context, previewsFirst: Boolean = false, done: (imported: Int, stopped: Boolean) -> Unit) {
         val app = context.applicationContext
         stopping = false
         downloading = true
@@ -425,7 +429,7 @@ object CameraPhotos {
                 return@connect
             }
             // Asked for here, the previews go ahead of the first picture; the grid asks only once laid out again.
-            fresh.forEach { thumbnail(app, it) {} }
+            if (previewsFirst) fresh.forEach { thumbnail(app, it) {} }
             importing = 0 to fresh.size
             main.removeCallbacks(rest)
             changed()
