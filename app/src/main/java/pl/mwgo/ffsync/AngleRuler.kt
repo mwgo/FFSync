@@ -24,6 +24,11 @@ class AngleRuler @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     var angle = 0f
         private set
+    /**
+     * Where the finger has taken the scale, unrounded: a slow drag moves less
+     * than a tenth of a degree at a time, which rounding alone would lose.
+     */
+    private var exact = 0f
 
     private val density = resources.displayMetrics.density
     /** Pixels the scale slides for one degree. */
@@ -57,6 +62,7 @@ class AngleRuler @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     fun reset() {
         angle = 0f
+        exact = 0f
         held = 0f
         invalidate()
     }
@@ -80,8 +86,8 @@ class AngleRuler @JvmOverloads constructor(context: Context, attrs: AttributeSet
     }
 
     private fun slide(degrees: Float) {
-        val before = angle
-        var next = (angle + degrees).coerceIn(-MAX, MAX)
+        val before = exact
+        var next = (exact + degrees).coerceIn(-MAX, MAX)
         // Level holds firmly: a turn that crosses or nears zero stops there, and
         // leaving it again takes a deliberate drag.
         if (before != 0f && ((before < 0) != (next < 0) || abs(next) < MAGNET)) {
@@ -95,7 +101,10 @@ class AngleRuler @JvmOverloads constructor(context: Context, attrs: AttributeSet
             next = (Math.signum(held) * (MAGNET + abs(held) - STICK)).coerceIn(-MAX, MAX)
             held = 0f
         }
-        angle = (next * 10).roundToInt() / 10f
+        exact = next
+        val shown = (next * 10).roundToInt() / 10f
+        if (shown == angle) return
+        angle = shown
         invalidate()
         onAngle?.invoke(angle, true)
     }
