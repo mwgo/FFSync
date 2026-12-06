@@ -542,11 +542,18 @@ object CameraPhotos {
             main.removeCallbacks(rest)
             changed()
             var imported = 0
+            var newest = 0L
+            var oldest = Long.MAX_VALUE
             fresh.forEachIndexed { index, photo ->
                 fetchOnWorker(app, photo, stoppable = true, priority = IMPORT) { uri ->
-                    if (uri != null) imported++
+                    if (uri != null) {
+                        imported++
+                        newest = maxOf(newest, photo.taken)
+                        oldest = minOf(oldest, photo.taken)
+                    }
                     importing = (index + 1) to fresh.size
                     if (index == fresh.lastIndex) {
+                        if (imported > 0) rememberSync(app, newest, oldest)
                         importing = null
                         finishImport(imported)
                         close()
@@ -589,6 +596,24 @@ object CameraPhotos {
 
     @Volatile
     private var stopping = false
+
+    /** An import that brought pictures down: when, and when the newest and the oldest of them were taken. */
+    data class Sync(val at: Long, val newest: Long, val oldest: Long)
+
+    /** The last few imports, the latest first. */
+    fun syncs(context: Context): List<Sync> {
+        val json = runCatching { org.json.JSONArray(File(context.filesDir, SYNCS_FILE).readText()) }.getOrNull() ?: return emptyList()
+        return (0 until json.length()).mapNotNull { i ->
+            json.optJSONObject(i)?.let { Sync(it.optLong("at"), it.optLong("newest"), it.optLong("oldest", it.optLong("newest"))) }
+        }
+    }
+
+    private fun rememberSync(context: Context, newest: Long, oldest: Long) {
+        val all = listOf(Sync(System.currentTimeMillis(), newest, oldest)) + syncs(context)
+        val json = org.json.JSONArray()
+        all.take(SYNCS_KEPT).forEach { json.put(JSONObject().put("at", it.at).put("newest", it.newest).put("oldest", it.oldest)) }
+        runCatching { File(context.filesDir, SYNCS_FILE).writeText(json.toString()) }
+    }
 
     /** The full picture into the gallery, unless it is there already; the result on the main thread. */
     fun fetch(context: Context, photo: Photo, done: (Uri?) -> Unit) {
@@ -977,6 +1002,8 @@ object CameraPhotos {
     private const val REST_MS = 10_000L
     private const val HELD_REST_MS = 30_000L
     private const val LISTING_FILE = "camera-listing.json"
+    private const val SYNCS_FILE = "camera-syncs.json"
+    private const val SYNCS_KEPT = 3
     private const val THUMBNAIL_HEAD = 128 * 1024
     private const val PREVIEWS_DIR = "camera-previews"
     private const val OLD_PREVIEWS_DIR = "camera-thumbs"

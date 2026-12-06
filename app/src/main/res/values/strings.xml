@@ -121,6 +121,7 @@
     <string name="trash_restored">%1$d photo(s) restored</string>
     <string name="trash_select_all">Select all</string>
     <string name="photos_drop_to_trash">Drag down to move to the trash</string>
+    <string name="photos_synced">Downloaded %s</string>
     <string name="info_name">File</string>
     <string name="info_taken">Taken</string>
     <string name="info_camera">Camera</string>

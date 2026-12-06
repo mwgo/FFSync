@@ -57,6 +57,7 @@ class PhotoViewerActivity : ScreenActivity() {
     private val pageLayout by lazy { LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false) }
     private val gridLayout by lazy { GridLayoutManager(this, if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) LANDSCAPE_TILES else TILES) }
     private var photos: List<CameraPhotos.Photo> = emptyList()
+    private var syncs: List<CameraPhotos.Sync> = emptyList()
     private var syncOnOpen = false
     /** Thrown away but still undoable; out of every list meanwhile. */
     private var pendingTrash: CameraPhotos.Photo? = null
@@ -125,7 +126,7 @@ class PhotoViewerActivity : ScreenActivity() {
         })
 
         gridLayout.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-            override fun getSpanSize(position: Int) = if (tiles.isDay(position)) gridLayout.spanCount else 1
+            override fun getSpanSize(position: Int) = if (tiles.isFullWidth(position)) gridLayout.spanCount else 1
         }
         binding.grid.layoutManager = gridLayout
         binding.grid.adapter = tiles
@@ -247,10 +248,11 @@ class PhotoViewerActivity : ScreenActivity() {
         lister.execute {
             val all = runCatching { CameraPhotos.photos(app) }
                 .onFailure { android.util.Log.w(Prefs.TAG, "Could not list the pictures", it) }.getOrNull()
+            val syncs = CameraPhotos.syncs(app)
             main.post {
                 listing = false
                 if (isDestroyed) return@post
-                all?.let(::show)
+                all?.let { show(it, syncs) }
                 if (listAgain) {
                     listAgain = false
                     refresh()
@@ -259,7 +261,7 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
-    private fun show(all: List<CameraPhotos.Photo>) {
+    private fun show(all: List<CameraPhotos.Photo>, syncs: List<CameraPhotos.Sync> = this.syncs) {
         // A redraw would take the picture from under the finger, or from the corner over its details.
         if (dragWay != 0 || droppingImage != null || infoImage != null) {
             refreshWaiting = true
@@ -269,10 +271,11 @@ class PhotoViewerActivity : ScreenActivity() {
         val current = currentPhoto()?.key
         val fresh = all.filter { it.key != pendingTrash?.key }
         // Unchanged, the pages are left alone: rebinding one shows its spinner again while it decodes.
-        if (fresh != photos) {
+        if (fresh != photos || syncs != this.syncs) {
+            if (fresh != photos) pages.notifyDataSetChanged()
             photos = fresh
-            pages.notifyDataSetChanged()
-            tiles.build(photos)
+            this.syncs = syncs
+            tiles.build(photos, syncs)
         }
         current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
         val note = when (val state = CameraPhotos.state) {
@@ -1046,18 +1049,31 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
-    /** Day headers and the pictures under them, newest day first. */
+    /** Under what an import brought down, over what was there before; [age] 0 for the latest. */
+    private class SyncMark(val sync: CameraPhotos.Sync, val age: Int)
+
+    /**
+     * Day headers and the pictures under them, newest day first, with a line
+     * under the oldest picture of each of the last imports.
+     */
     private inner class Tiles : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         private var rows: List<Any> = emptyList()
 
-        fun build(photos: List<CameraPhotos.Photo>) {
+        fun build(photos: List<CameraPhotos.Photo>, syncs: List<CameraPhotos.Sync>) {
             val list = mutableListOf<Any>()
             var day: Long? = null
+            var marks = syncs.mapIndexed { age, sync -> SyncMark(sync, age) }.sortedByDescending { it.sync.oldest }
             photos.forEach { photo ->
+                // Over the day's header when the mark falls on its first picture, so the day stays whole.
                 val start = startOfDay(photo.taken)
+                val due = marks.takeWhile { photo.taken < it.sync.oldest }
+                marks = marks.drop(due.size)
                 if (start != day) {
+                    list.addAll(due)
                     day = start
                     list.add(start)
+                } else {
+                    list.addAll(due)
                 }
                 list.add(photo)
             }
@@ -1067,6 +1083,8 @@ class PhotoViewerActivity : ScreenActivity() {
 
         fun isDay(position: Int) = rows.getOrNull(position) is Long
 
+        fun isFullWidth(position: Int) = rows.getOrNull(position) !is CameraPhotos.Photo
+
         fun photoAt(position: Int) = rows.getOrNull(position) as? CameraPhotos.Photo
 
         fun positionOf(key: String?): Int? =
@@ -1074,14 +1092,18 @@ class PhotoViewerActivity : ScreenActivity() {
 
         override fun getItemCount() = rows.size
 
-        override fun getItemViewType(position: Int) = if (isDay(position)) DAY else TILE
+        override fun getItemViewType(position: Int) = when (rows[position]) {
+            is Long -> DAY
+            is SyncMark -> SYNC
+            else -> TILE
+        }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val inflater = LayoutInflater.from(parent.context)
-            return if (viewType == DAY) {
-                object : RecyclerView.ViewHolder(inflater.inflate(R.layout.item_day, parent, false)) {}
-            } else {
-                Tile(inflater.inflate(R.layout.item_tile, parent, false))
+            return when (viewType) {
+                DAY -> object : RecyclerView.ViewHolder(inflater.inflate(R.layout.item_day, parent, false)) {}
+                SYNC -> object : RecyclerView.ViewHolder(SyncLineView(parent.context)) {}
+                else -> Tile(inflater.inflate(R.layout.item_tile, parent, false))
             }
         }
 
@@ -1097,6 +1119,7 @@ class PhotoViewerActivity : ScreenActivity() {
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             when (val row = rows[position]) {
                 is Long -> (holder.itemView as TextView).text = dayLabel(row)
+                is SyncMark -> (holder.itemView as SyncLineView).show(syncLabel(row.sync.at), row.age)
                 is CameraPhotos.Photo -> (holder as Tile).bind(row)
             }
         }
@@ -1199,6 +1222,12 @@ class PhotoViewerActivity : ScreenActivity() {
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
+
+    private fun syncLabel(at: Long): String {
+        val today = startOfDay(at) == startOfDay(System.currentTimeMillis())
+        val flags = DateUtils.FORMAT_SHOW_TIME or (if (today) 0 else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+        return getString(R.string.photos_synced, DateUtils.formatDateTime(this, at, flags))
+    }
 
     private fun dayLabel(day: Long): String =
         DateUtils.formatDateTime(this, day, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_YEAR)
@@ -1305,5 +1334,6 @@ class PhotoViewerActivity : ScreenActivity() {
         private const val INFO_MINI_DP = 120
         private const val DAY = 0
         private const val TILE = 1
+        private const val SYNC = 2
     }
 }
