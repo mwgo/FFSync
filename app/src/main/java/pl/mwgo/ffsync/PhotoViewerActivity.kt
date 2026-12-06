@@ -98,6 +98,8 @@ class PhotoViewerActivity : ScreenActivity() {
     private var infoAnimator: android.animation.ValueAnimator? = null
     /** On its way into the trash: a redraw meanwhile must not stop it there. */
     private var droppingImage: View? = null
+    private var trashArmed: CameraPhotos.Photo? = null
+    private var trashTint: android.content.res.ColorStateList? = null
     /** A refresh put off while a picture was being dragged, done once it is let go. */
     private var refreshWaiting = false
     private val leaveInfo = object : androidx.activity.OnBackPressedCallback(false) {
@@ -385,10 +387,13 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun throwAway(photo: CameraPhotos.Photo) {
         commitTrash()
         pendingTrash = photo
+        val reload = refreshWaiting
         show(photos)
+        if (reload) refresh()
         undo = Snackbar.make(binding.root, R.string.photos_trashed, Snackbar.LENGTH_LONG)
             .setAction(R.string.photos_undo) {
                 pendingTrash = null
+                show((photos + photo).sortedByDescending { it.taken })
                 refresh()
                 photos.indexOfFirst { it.key == photo.key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition)
             }
@@ -424,22 +429,27 @@ class PhotoViewerActivity : ScreenActivity() {
         return pullToTrash(image, photo, maxOf(0f, dy))
     }
 
-    private fun releasePicture(image: ZoomImageView, dy: Float, velocity: Float) {
+    private fun releasePicture(image: ZoomImageView, dy: Float, velocity: Float, cancelled: Boolean) {
         val way = dragWay
         dragWay = 0
-        if (way == DOWN && refreshWaiting) refresh()
+        val toTrash = trashArmed.takeUnless { cancelled }
+        setTrashArmed(null)
         if (way == UP) {
             animateInfo(image, if (infoProgress > INFO_OPEN_AT || velocity < -INFO_FLING) 1f else 0f)
+        } else if (way == DOWN && toTrash != null) {
+            dropIntoTrash(image, toTrash)
         } else if (way == DOWN) {
-            // Not far enough: back into place, without carrying on the finger's speed.
-            image.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(ANIMATION_MS).start()
+            if (refreshWaiting) refresh()
+            // Not over the trash: back into place, without carrying on the finger's speed.
+            image.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(ANIMATION_MS).start()
             binding.trashTarget.animate().alpha(0f).scaleX(TRASH_TARGET_SMALL).scaleY(TRASH_TARGET_SMALL).setDuration(ANIMATION_MS).start()
         }
     }
 
     /**
-     * The further the picture goes, the harder it pulls back, until it gives
-     * and drops into the trash with the finger still down.
+     * The further the picture goes, the harder it pulls back, until it is over
+     * the trash; it drops in only when the finger lifts there, and dragged back
+     * out it is kept.
      */
     private fun pullToTrash(image: ZoomImageView, photo: CameraPhotos.Photo, dy: Float): Boolean {
         val snapAt = binding.root.height * TRASH_SNAP
@@ -455,17 +465,29 @@ class PhotoViewerActivity : ScreenActivity() {
             scaleX = grow
             scaleY = grow
         }
-        if (progress < 1f) return true
-        dropIntoTrash(image, photo)
-        return false
+        // A little way back before it lets go, so a finger resting at the edge does not flicker.
+        val over = progress >= 1f || trashArmed != null && progress > TRASH_LEAVE
+        if (over != (trashArmed != null)) {
+            setTrashArmed(photo.takeIf { over })
+            image.performHapticFeedback(
+                if (over) android.view.HapticFeedbackConstants.CONFIRM else android.view.HapticFeedbackConstants.CLOCK_TICK,
+            )
+        }
+        image.alpha = if (over) TRASH_OVER_ALPHA else 1f
+        return true
+    }
+
+    /** The picture to drop in when the finger lifts, the trash red while there is one. */
+    private fun setTrashArmed(photo: CameraPhotos.Photo?) {
+        val target = binding.trashTarget
+        if (trashTint == null) trashTint = target.backgroundTintList
+        trashArmed = photo
+        target.backgroundTintList = if (photo != null) android.content.res.ColorStateList.valueOf(TRASH_RED) else trashTint
     }
 
     private fun dropIntoTrash(image: ZoomImageView, photo: CameraPhotos.Photo) {
-        dragWay = 0
         droppingImage = image
-        image.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
         val target = binding.trashTarget
-        val tint = target.backgroundTintList
         target.backgroundTintList = android.content.res.ColorStateList.valueOf(TRASH_RED)
         val targetX = target.left + target.width / 2f - image.width / 2f
         val targetY = target.top + target.height / 2f - image.height / 2f
@@ -480,7 +502,7 @@ class PhotoViewerActivity : ScreenActivity() {
                 resetPicture(image)
                 target.animate().scaleX(TRASH_TARGET_BUMP).scaleY(TRASH_TARGET_BUMP).setDuration(TRASH_DROP_MS / 2).withEndAction {
                     target.animate().alpha(0f).scaleX(TRASH_TARGET_SMALL).scaleY(TRASH_TARGET_SMALL).setDuration(ANIMATION_MS)
-                        .withEndAction { target.backgroundTintList = tint }.start()
+                        .withEndAction { if (trashArmed == null) target.backgroundTintList = trashTint }.start()
                 }.start()
                 throwAway(photo)
             }
@@ -894,7 +916,7 @@ class PhotoViewerActivity : ScreenActivity() {
                 }
             }
             image.onVerticalDrag = { dy -> dragPicture(image, photos.firstOrNull { it.key == key }, dy) }
-            image.onVerticalRelease = { dy, velocity -> releasePicture(image, dy, velocity) }
+            image.onVerticalRelease = { dy, velocity, cancelled -> releasePicture(image, dy, velocity, cancelled) }
         }
 
         fun bind(photo: CameraPhotos.Photo) {
@@ -1268,6 +1290,8 @@ class PhotoViewerActivity : ScreenActivity() {
         private const val TRASH_TRAVEL = 0.5f
         private const val TRASH_SHRINK = 0.15f
         private const val TRASH_GONE = 0.05f
+        private const val TRASH_LEAVE = 0.9f
+        private const val TRASH_OVER_ALPHA = 0.7f
         private const val TRASH_TARGET_SMALL = 0.6f
         private const val TRASH_TARGET_BUMP = 1.2f
         private const val TRASH_DROP_MS = 200L

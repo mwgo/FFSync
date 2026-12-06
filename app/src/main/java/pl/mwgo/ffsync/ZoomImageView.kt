@@ -34,8 +34,11 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
      */
     var onVerticalDrag: ((dy: Float) -> Boolean)? = null
 
-    /** The finger lifted after a vertical drag, with its speed in pixels a second, downwards positive. */
-    var onVerticalRelease: ((dy: Float, velocity: Float) -> Unit)? = null
+    /**
+     * The finger lifted after a vertical drag, with its speed in pixels a second, downwards positive;
+     * [cancelled] when the touch was taken away rather than lifted.
+     */
+    var onVerticalRelease: ((dy: Float, velocity: Float, cancelled: Boolean) -> Unit)? = null
 
     /** A finger held still on the picture. */
     var onLongPress: (() -> Unit)? = null
@@ -150,7 +153,7 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (dragging) {
                     velocity?.computeCurrentVelocity(1000)
-                    onVerticalRelease?.invoke(event.rawY - downY, velocity?.yVelocity ?: 0f)
+                    onVerticalRelease?.invoke(event.rawY - downY, velocity?.yVelocity ?: 0f, event.actionMasked == MotionEvent.ACTION_CANCEL)
                 }
                 dragging = false
                 velocity?.recycle()
