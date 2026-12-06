@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The picture under its frame, a bar above with what to do, the ruler or the proportions below. -->
+<!-- The picture under its frame, a bar above with what to do, the ruler, the frame's orientation or the exposure below. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
@@ -35,20 +35,20 @@
             android:layout_weight="1" />
 
         <ImageButton
-            android:id="@+id/aspect"
+            android:id="@+id/exposure"
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/editor_aspect"
-            android:src="@drawable/ic_aspect_ratio"
+            android:contentDescription="@string/editor_exposure"
+            android:src="@drawable/ic_exposure"
             app:tint="#FFFFFFFF" />
 
         <ImageButton
-            android:id="@+id/free"
+            android:id="@+id/cropMode"
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/editor_free"
+            android:contentDescription="@string/editor_crop"
             android:src="@drawable/ic_crop_free"
             app:tint="#FFFFFFFF" />
 
@@ -115,24 +115,88 @@
             app:tint="#FFFFFFFF" />
     </LinearLayout>
 
-    <!-- In place of the ruler: the frame's proportions to choose from. -->
-    <HorizontalScrollView
-        android:id="@+id/ratioBar"
+    <!-- In place of the ruler, while the frame's sides drag: its orientation. -->
+    <LinearLayout
+        android:id="@+id/orientBar"
         android:layout_width="match_parent"
         android:layout_height="84dp"
         android:layout_gravity="bottom"
         android:layout_marginBottom="40dp"
-        android:fillViewport="true"
-        android:scrollbars="none"
+        android:gravity="center"
+        android:orientation="horizontal"
         android:visibility="gone">
 
-        <LinearLayout
-            android:id="@+id/ratios"
-            android:layout_width="wrap_content"
-            android:layout_height="match_parent"
+        <ImageButton
+            android:id="@+id/orientLandscape"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_landscape"
+            android:src="@drawable/ic_crop_landscape"
+            app:tint="#FFFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/orientPortrait"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginHorizontal="24dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_portrait"
+            android:src="@drawable/ic_crop_portrait"
+            app:tint="#FFFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/orientSquare"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_square"
+            android:src="@drawable/ic_crop_square"
+            app:tint="#FFFFFFFF" />
+    </LinearLayout>
+
+    <!-- In place of the ruler: the picture's levels and its exposure, in thirds of a stop. -->
+    <LinearLayout
+        android:id="@+id/exposureBar"
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="40dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:visibility="gone">
+
+        <pl.mwgo.ffsync.HistogramView
+            android:id="@+id/histogram"
+            android:layout_width="104dp"
+            android:layout_height="64dp" />
+
+        <com.google.android.material.slider.Slider
+            android:id="@+id/exposureSlider"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:stepSize="1"
+            android:value="0"
+            android:valueFrom="-9"
+            android:valueTo="9"
+            app:labelBehavior="gone"
+            app:thumbColor="#FFFFC107"
+            app:trackColorActive="#80FFFFFF"
+            app:trackColorInactive="#80FFFFFF"
+            app:tickColor="#FFFFFFFF" />
+
+        <TextView
+            android:id="@+id/exposureValue"
+            android:layout_width="72dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_exposure_reset"
             android:gravity="center"
-            android:orientation="horizontal" />
-    </HorizontalScrollView>
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp" />
+    </LinearLayout>
 
     <ProgressBar
         android:id="@+id/progress"

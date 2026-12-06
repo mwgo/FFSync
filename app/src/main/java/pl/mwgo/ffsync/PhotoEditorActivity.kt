@@ -8,7 +8,6 @@ import android.graphics.BitmapFactory
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -19,7 +18,6 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -31,8 +29,10 @@ import kotlin.math.roundToInt
 
 /**
  * Crops and straightens one picture: the picture moves and zooms under a fixed
- * frame of its own or chosen proportions, the ruler turns it. Saved at the original's
- * resolution with its EXIF, either as a copy beside it or over it.
+ * frame whose sides, once let loose, drag to any proportions and catch on the
+ * standard ones; the ruler turns it, the exposure slider
+ * brightens or darkens it. Saved at the original's resolution with its EXIF,
+ * either as a copy beside it or over it.
  */
 class PhotoEditorActivity : ScreenActivity() {
 
@@ -47,8 +47,16 @@ class PhotoEditorActivity : ScreenActivity() {
     private var quarters = 0
     private var turning = false
     private var landscape = false
-    /** Which of [RATIOS] the frame has; -1 for proportions dragged freely. */
-    private var chosen = 0
+    private var bar = Bar.RULER
+    /** Exposure compensation in thirds of a stop, from the slider. */
+    private var thirds = 0
+    /** The preview turned as the frame shows it, before the exposure. */
+    private var original: Bitmap? = null
+    /** A bitmap of [original]'s size the next exposure is drawn into, not on screen. */
+    private var spare: Bitmap? = null
+    private val exposureWorker = Executors.newSingleThreadExecutor()
+    private var exposing = false
+    private var exposureStale = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,7 +81,8 @@ class PhotoEditorActivity : ScreenActivity() {
         }
         // Out of the way while the picture is moved or zoomed, back once the finger lifts.
         binding.crop.onTouching = { touching ->
-            for (bar in listOf(binding.turnBar, binding.ratioBar)) {
+            val bars = listOfNotNull(binding.turnBar, binding.exposureBar, binding.orientBar.takeIf { !landscape })
+            for (bar in bars) {
                 bar.animate().cancel()
                 bar.animate()
                     .alpha(if (touching) 0f else 1f)
@@ -83,12 +92,19 @@ class PhotoEditorActivity : ScreenActivity() {
             }
         }
         binding.cancel.setOnClickListener { finish() }
-        binding.aspect.setOnClickListener {
-            if (binding.crop.free) setFree(false)
-            showRatios(binding.ratioBar.visibility != View.VISIBLE)
+        binding.cropMode.setOnClickListener { showBar(if (bar == Bar.CROP) Bar.RULER else Bar.CROP) }
+        binding.exposure.setOnClickListener { showBar(if (bar == Bar.EXPOSURE) Bar.RULER else Bar.EXPOSURE) }
+        binding.orientLandscape.setOnClickListener { binding.crop.orient(CropView.Orientation.LANDSCAPE) }
+        binding.orientPortrait.setOnClickListener { binding.crop.orient(CropView.Orientation.PORTRAIT) }
+        binding.orientSquare.setOnClickListener { binding.crop.orient(CropView.Orientation.SQUARE) }
+        binding.crop.onRatio = ::markOrientation
+        binding.exposureSlider.addOnChangeListener { _, value, _ ->
+            thirds = value.roundToInt()
+            binding.exposureValue.text = getString(R.string.editor_exposure_value, Exposure.label(thirds))
+            requestExposure()
         }
-        binding.free.setOnClickListener { setFree(!binding.crop.free) }
-        addRatios()
+        binding.exposureValue.text = getString(R.string.editor_exposure_value, Exposure.label(0))
+        binding.exposureValue.setOnClickListener { binding.exposureSlider.value = 0f }
         binding.rotateLeft.setOnClickListener { turn(-1) }
         binding.rotateRight.setOnClickListener { turn(1) }
         binding.saveCopy.setOnClickListener { save(overwrite = false) }
@@ -113,7 +129,9 @@ class PhotoEditorActivity : ScreenActivity() {
                 } else {
                     previewFactor = uprightSize(source).let { it.first.toFloat() / preview.width }
                     this.preview = preview
+                    original = preview
                     binding.crop.show(preview)
+                    requestExposure()
                 }
             }
         }
@@ -128,6 +146,12 @@ class PhotoEditorActivity : ScreenActivity() {
         val turned = if (quarters == 0) upright else Bitmap.createBitmap(
             upright, 0, 0, upright.width, upright.height, Matrix().apply { setRotate(quarters * 90f) }, true,
         )
+        // What is on screen turns as it is, its exposure kept.
+        val shown = binding.crop.bitmap?.takeIf { it !== original }?.let {
+            Bitmap.createBitmap(it, 0, 0, it.width, it.height, Matrix().apply { setRotate(by * 90f) }, true)
+        } ?: turned
+        original = turned
+        spare = null
         val crop = binding.crop
         val k = crop.turnScale()
         crop.frameCenter.let {
@@ -144,90 +168,100 @@ class PhotoEditorActivity : ScreenActivity() {
                 crop.rotation = 0f
                 crop.scaleX = 1f
                 crop.scaleY = 1f
-                crop.turn(turned, clockwise = by > 0)
-                // Chosen proportions turn with the picture: 3:2 becomes 2:3.
-                if (chosen > 0) {
-                    val upright = 1 / RATIOS[chosen].second!!
-                    chosen = RATIOS.indexOfFirst { it.second != null && abs(it.second!! - upright) < 0.001f }
-                }
-                markChosen()
+                crop.turn(shown, clockwise = by > 0)
                 turning = false
+                if (exposureStale) requestExposure()
             }
             .start()
     }
 
+    private enum class Bar { RULER, CROP, EXPOSURE }
+
     /**
-     * Free proportions: the bars below go, and the frame keeps clear of the
+     * The ruler, or in its place the exposure, or the frame's sides let loose with
+     * its orientation to choose. On its side the loose frame keeps clear of the
      * screen's edges, so dragging its sides never starts a system swipe.
      */
-    private fun setFree(on: Boolean) {
+    private fun showBar(next: Bar) {
+        bar = next
         val crop = binding.crop
-        val density = resources.displayMetrics.density
+        val free = next == Bar.CROP
         if (landscape) {
-            crop.insetTop = if (on) density * 24 else 0f
-            crop.insetBottom = if (on) density * 32 else 0f
-            crop.insetEnd = if (on) (binding.actions?.width ?: 0) + density * 24 else 0f
-        } else {
-            crop.insetBottom = density * if (on) 56 else 130
+            val density = resources.displayMetrics.density
+            crop.insetTop = if (free) density * 24 else 0f
+            crop.insetBottom = if (free) density * 32 else 0f
+            crop.insetEnd = if (free) (binding.actions?.width ?: 0) + density * 24 else 0f
         }
-        crop.free = on
-        if (on) {
-            chosen = -1
-            binding.turnBar.visibility = View.GONE
-            binding.ratioBar.visibility = View.GONE
-            binding.aspect.imageTintList = ColorStateList.valueOf(Color.WHITE)
-        } else {
-            showRatios(false)
-        }
-        markChosen()
+        crop.free = free
+        binding.turnBar.visibility = if (next == Bar.RULER) View.VISIBLE else View.GONE
+        binding.orientBar.visibility = if (free) View.VISIBLE else View.GONE
+        binding.exposureBar.visibility = if (next == Bar.EXPOSURE) View.VISIBLE else View.GONE
+        binding.cropMode.imageTintList = ColorStateList.valueOf(if (free) ACCENT else Color.WHITE)
+        binding.exposure.imageTintList = ColorStateList.valueOf(if (next == Bar.EXPOSURE) ACCENT else Color.WHITE)
     }
 
-    /** The proportions in place of the ruler, or the ruler back. */
-    private fun showRatios(show: Boolean) {
-        binding.ratioBar.visibility = if (show) View.VISIBLE else View.GONE
-        binding.turnBar.visibility = if (show) View.GONE else View.VISIBLE
-        binding.aspect.imageTintList = ColorStateList.valueOf(if (show) ACCENT else Color.WHITE)
+    private fun markOrientation(ratio: Float) {
+        val now = when {
+            abs(ratio - 1) < 0.01f -> binding.orientSquare
+            ratio > 1 -> binding.orientLandscape
+            else -> binding.orientPortrait
+        }
+        for (button in listOf(binding.orientLandscape, binding.orientPortrait, binding.orientSquare)) {
+            button.imageTintList = ColorStateList.valueOf(if (button === now) ACCENT else Color.WHITE)
+        }
     }
 
-    private fun addRatios() {
-        val density = resources.displayMetrics.density
-        RATIOS.forEachIndexed { index, (label, ratio) ->
-            binding.ratios.addView(TextView(this).apply {
-                text = if (ratio == null) getString(R.string.editor_original) else label
-                textSize = 14f
-                setPadding((density * 14).toInt(), (density * 10).toInt(), (density * 14).toInt(), (density * 10).toInt())
-                setOnClickListener {
-                    chosen = index
-                    binding.crop.setRatio(ratio)
-                    markChosen()
+    /**
+     * The preview brightened or darkened off the main thread, into a bitmap
+     * not on screen, then swapped in. One at a time: a slider moved meanwhile
+     * is caught up with once the one under way is in.
+     */
+    private fun requestExposure() {
+        val base = original ?: return
+        if (exposing || turning) {
+            exposureStale = true
+            return
+        }
+        exposing = true
+        exposureStale = false
+        val steps = thirds
+        val target = if (steps == 0) null else spare?.takeIf { it.width == base.width && it.height == base.height }
+            ?: Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+        exposureWorker.execute {
+            val counts = runCatching { Exposure.apply(base, target, steps) }
+                .onFailure { Log.w(Prefs.TAG, "Exposure preview failed", it) }
+                .getOrNull()
+            runOnUiThread {
+                exposing = false
+                if (isDestroyed) return@runOnUiThread
+                if (counts != null && base === original && !turning) {
+                    val previous = binding.crop.bitmap
+                    binding.crop.replace(target ?: base)
+                    spare = previous?.takeIf { it !== base && it !== target && it.isMutable } ?: spare.takeIf { it !== target }
+                    binding.histogram.show(counts)
+                } else if (base !== original) {
+                    exposureStale = true
                 }
-            })
-        }
-        markChosen()
-    }
-
-    private fun markChosen() {
-        for (i in 0 until binding.ratios.childCount) {
-            (binding.ratios.getChildAt(i) as TextView).apply {
-                setTextColor(if (i == chosen) ACCENT else Color.WHITE)
-                setTypeface(null, if (i == chosen) Typeface.BOLD else Typeface.NORMAL)
+                if (exposureStale) requestExposure()
             }
         }
-        binding.free.imageTintList = ColorStateList.valueOf(if (binding.crop.free) ACCENT else Color.WHITE)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         worker.shutdown()
+        exposureWorker.shutdown()
     }
 
     private fun save(overwrite: Boolean) {
         val crop = binding.crop.crop() ?: return
+        val steps = thirds
+        spare = null
         binding.save.isEnabled = false
         binding.saveCopy.isEnabled = false
         binding.progress.visibility = View.VISIBLE
         worker.execute {
-            val saved = runCatching { render(crop, overwrite) }
+            val saved = runCatching { render(crop, steps, overwrite) }
                 .onFailure { Log.w(Prefs.TAG, "Saving the edit failed", it) }
                 .getOrNull()
             runOnUiThread {
@@ -247,15 +281,17 @@ class PhotoEditorActivity : ScreenActivity() {
 
     /**
      * The frame's content at the original's own resolution: the picture decoded
-     * whole, set upright, turned and cut in one draw. Halved only when the
-     * memory would not hold the original and the result together.
+     * whole, set upright, turned and cut in one draw, then its exposure changed
+     * by [steps] thirds of a stop. Halved only when the memory would not hold
+     * the original and the result together.
      */
-    private fun render(crop: CropView.Crop, overwrite: Boolean): Uri {
+    private fun render(crop: CropView.Crop, steps: Int, overwrite: Boolean): Uri {
         val (uprightW, uprightH) = uprightSize(source)
         val outW = (crop.width * previewFactor).roundToInt()
         val outH = (crop.height * previewFactor).roundToInt()
         var sample = 1
-        val budget = Runtime.getRuntime().maxMemory() * 0.7
+        val runtime = Runtime.getRuntime()
+        val budget = (runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())) * 0.85
         while ((uprightW.toLong() * uprightH / (sample * sample) + outW.toLong() * outH / (sample * sample)) * 4 > budget) sample *= 2
 
         val raw = contentResolver.openInputStream(source)!!.use {
@@ -279,6 +315,7 @@ class PhotoEditorActivity : ScreenActivity() {
         }
         Canvas(output).drawBitmap(raw, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
         raw.recycle()
+        if (steps != 0) Exposure.apply(output, output, steps)
         return (if (overwrite) overwrite(output) else store(output)).also { output.recycle() }
     }
 
@@ -399,15 +436,6 @@ class PhotoEditorActivity : ScreenActivity() {
         private const val QUALITY = 95
         private const val TURN_MS = 300L
         private val ACCENT = Color.rgb(0xFF, 0xC1, 0x07)
-        /** Frame proportions offered, each with its upright twin; null for the picture's own. */
-        private val RATIOS = listOf<Pair<String, Float?>>(
-            "" to null, "1:1" to 1f,
-            "3:2" to 3f / 2, "2:3" to 2f / 3,
-            "4:3" to 4f / 3, "3:4" to 3f / 4,
-            "16:9" to 16f / 9, "9:16" to 9f / 16,
-            "5:4" to 5f / 4, "4:5" to 4f / 5,
-        )
-
         /** What the copy keeps of the original's EXIF: when, with what, and where. */
         private val EXIF_TAGS = listOf(
             ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED,
