@@ -54,6 +54,20 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_CAMERA_NEARBY, false)
         set(value) = prefs.edit().putBoolean(KEY_CAMERA_NEARBY, value).apply()
 
+    /**
+     * Where the gallery's tiles were left: the first picture in sight, its
+     * distance from the top, and whether its day's heading was in sight above it.
+     */
+    var galleryTop: Triple<String, Int, Boolean>?
+        get() = prefs.getString(KEY_GALLERY_TOP, null)?.let { Triple(it, prefs.getInt(KEY_GALLERY_TOP_OFFSET, 0), prefs.getBoolean(KEY_GALLERY_TOP_DAY, false)) }
+        set(value) = prefs.edit().apply {
+            if (value == null) remove(KEY_GALLERY_TOP) else {
+                putString(KEY_GALLERY_TOP, value.first)
+                putInt(KEY_GALLERY_TOP_OFFSET, value.second)
+                putBoolean(KEY_GALLERY_TOP_DAY, value.third)
+            }
+        }.apply()
+
     /** Whether reading the phone's other pictures was asked for once already. */
     var mediaReadAsked: Boolean
         get() = prefs.getBoolean(KEY_MEDIA_READ_ASKED, false)
@@ -86,5 +100,8 @@ class Prefs(context: Context) {
         private const val KEY_CAMERA_LAST_SEEN = "cameraLastSeen"
         private const val KEY_CAMERA_GEO = "cameraGeo"
         private const val KEY_CAMERA_GEO_INTERVAL = "cameraGeoInterval"
+        private const val KEY_GALLERY_TOP = "galleryTop"
+        private const val KEY_GALLERY_TOP_OFFSET = "galleryTopOffset"
+        private const val KEY_GALLERY_TOP_DAY = "galleryTopDay"
     }
 }

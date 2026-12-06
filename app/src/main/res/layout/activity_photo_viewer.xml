@@ -102,6 +102,21 @@
             app:tint="#FFF28B82" />
     </LinearLayout>
 
+    <!-- Over the tiles once they are scrolled away from the top: back to the newest. -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/toNewest"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="12dp"
+        android:alpha="0"
+        android:backgroundTint="#33000000"
+        android:text="@string/photos_to_newest"
+        android:textColor="#FFFFFFFF"
+        android:visibility="gone"
+        app:icon="@drawable/ic_arrow_upward"
+        app:iconTint="#FFFFFFFF" />
+
     <!-- Where a picture dragged down goes; shows as the drag gets near. -->
     <ImageView
         android:id="@+id/trashTarget"

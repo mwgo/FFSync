@@ -106,6 +106,13 @@ class PhotoViewerActivity : ScreenActivity() {
     private val leaveInfo = object : androidx.activity.OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = closeInfo()
     }
+    /** Opened on the tiles: they go back to where they were left, once the pictures are in. */
+    private var restoreTiles = false
+
+    /** Back from one picture goes to the tiles; only from those does it leave. */
+    private val leavePicture = object : androidx.activity.OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() = showGrid()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,6 +154,7 @@ class PhotoViewerActivity : ScreenActivity() {
                 }
             }
         })
+        onBackPressedDispatcher.addCallback(this, leavePicture)
         onBackPressedDispatcher.addCallback(this, leaveSelection)
         onBackPressedDispatcher.addCallback(this, leaveInfo)
         binding.infoScrim.setOnClickListener { closeInfo() }
@@ -159,7 +167,13 @@ class PhotoViewerActivity : ScreenActivity() {
             binding.grid.visibility = View.VISIBLE
             binding.pager.visibility = View.INVISIBLE
             binding.pager.alpha = 0f
+            leavePicture.isEnabled = false
+            restoreTiles = true
         }
+        binding.grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) = updateToNewest()
+        })
+        binding.toNewest.setOnClickListener { scrollToNewest() }
         val pinch = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             private var total = 1f
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -216,6 +230,50 @@ class PhotoViewerActivity : ScreenActivity() {
         // Leaving is not undoing.
         undo?.dismiss()
         commitTrash()
+        rememberTiles()
+    }
+
+    /** Where the tiles are, for the next time the gallery opens on them. */
+    private fun rememberTiles() {
+        val first = gridLayout.findFirstVisibleItemPosition().takeIf { it != RecyclerView.NO_POSITION } ?: return
+        val day = tiles.isDay(first)
+        val anchor = if (day) first + 1 else first
+        val photo = tiles.photoAt(anchor) ?: return
+        val top = gridLayout.findViewByPosition(first)?.top ?: 0
+        Prefs(this).galleryTop = Triple(photo.key, top - binding.grid.paddingTop, day)
+    }
+
+    private fun restoreTilesPlace() {
+        val (key, offset, day) = Prefs(this).galleryTop ?: return
+        val position = tiles.positionOf(key) ?: return
+        gridLayout.scrollToPositionWithOffset(if (day && tiles.isDay(position - 1)) position - 1 else position, offset)
+        binding.grid.post { updateToNewest() }
+    }
+
+    /** Shown once the tiles are a screen or more away from the newest. */
+    private fun updateToNewest() {
+        val away = binding.grid.visibility == View.VISIBLE && binding.grid.computeVerticalScrollOffset() > binding.grid.height
+        val button = binding.toNewest
+        if (away == (button.visibility == View.VISIBLE && button.tag != HIDING)) return
+        button.animate().cancel()
+        if (away) {
+            button.tag = null
+            button.visibility = View.VISIBLE
+            button.animate().alpha(1f).setDuration(ANIMATION_MS).start()
+        } else {
+            button.tag = HIDING
+            button.animate().alpha(0f).setDuration(ANIMATION_MS).withEndAction {
+                button.visibility = View.GONE
+                button.tag = null
+            }.start()
+        }
+    }
+
+    private fun scrollToNewest() {
+        // From far down a jump first, so the glide up takes no longer than from a few screens.
+        val near = gridLayout.spanCount * NEWEST_GLIDE_ROWS
+        if (gridLayout.findFirstVisibleItemPosition() > near) gridLayout.scrollToPosition(near)
+        binding.grid.smoothScrollToPosition(0)
     }
 
     override fun onDestroy() {
@@ -276,6 +334,10 @@ class PhotoViewerActivity : ScreenActivity() {
             photos = fresh
             this.syncs = syncs
             tiles.build(photos, syncs)
+            if (restoreTiles && photos.isNotEmpty()) {
+                restoreTiles = false
+                restoreTilesPlace()
+            }
         }
         current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
         val note = when (val state = CameraPhotos.state) {
@@ -845,7 +907,10 @@ class PhotoViewerActivity : ScreenActivity() {
             gridLayout.spanCount = LANDSCAPE_TILES
             tiles.notifyItemRangeChanged(0, tiles.itemCount)
         }
-        tiles.positionOf(key)?.let { gridLayout.scrollToPositionWithOffset(it, binding.root.height / 3) }
+        leavePicture.isEnabled = false
+        // Where the tiles were left, unless the picture shown now is out of sight there.
+        tiles.positionOf(key)?.takeUnless { it in gridLayout.findFirstCompletelyVisibleItemPosition()..gridLayout.findLastCompletelyVisibleItemPosition() }
+            ?.let { gridLayout.scrollToPositionWithOffset(it, binding.root.height / 3) }
         binding.grid.apply {
             alpha = 0f
             scaleX = 1.3f
@@ -856,6 +921,7 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.pager.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(ANIMATION_MS)
             .withEndAction { binding.pager.visibility = View.INVISIBLE }.start()
         updateCaption()
+        binding.grid.post { updateToNewest() }
     }
 
     /** Back to one picture, [photo] or the one the grid was opened from. */
@@ -869,12 +935,16 @@ class PhotoViewerActivity : ScreenActivity() {
                 pages.notifyItemChanged(index)
             }
         }
+        leavePicture.isEnabled = true
         binding.pager.apply {
             visibility = View.VISIBLE
             animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(ANIMATION_MS).start()
         }
         binding.grid.animate().alpha(0f).scaleX(1.3f).scaleY(1.3f).setDuration(ANIMATION_MS)
-            .withEndAction { binding.grid.visibility = View.GONE }.start()
+            .withEndAction {
+                binding.grid.visibility = View.GONE
+                updateToNewest()
+            }.start()
         binding.pager.post { updateCaption() }
     }
 
@@ -1281,6 +1351,8 @@ class PhotoViewerActivity : ScreenActivity() {
     companion object {
         /** Opened onto the tiles rather than the newest picture. */
         const val EXTRA_GRID = "grid"
+        private const val HIDING = "hiding"
+        private const val NEWEST_GLIDE_ROWS = 30
         const val EXTRA_SYNC = "sync"
 
         private const val MAX_SIDE = 4096
