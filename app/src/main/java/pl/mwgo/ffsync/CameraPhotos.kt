@@ -16,7 +16,6 @@ import android.provider.MediaStore
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.Locale
 
 /**
@@ -39,11 +38,11 @@ object CameraPhotos {
         object Idle : State()
         /** [detail], when there is one, says more than [step], as how far the list has got. */
         data class Busy(val step: Int, val detail: String? = null) : State()
-        data class Ready(val photos: List<Photo>) : State()
+        object Ready : State()
         data class Failed(val reason: String) : State()
     }
 
-    var state: State = State.Idle
+    @Volatile var state: State = State.Idle
         private set
 
     /** Called on the main thread whenever [state] changes or an import progresses. */
@@ -90,7 +89,9 @@ object CameraPhotos {
     private var network: Network? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var appContext: Context? = null
-    private var cameraPhotos: List<FujiPtp.ObjectInfo> = emptyList()
+    @Volatile private var cameraPhotos: List<FujiPtp.ObjectInfo> = emptyList()
+    /** Told by the camera in this session that it deletes nothing: not asked again until the next. */
+    @Volatile private var deleteRefused = false
     /** What to do once the session is ready, and what instead if it never is. */
     private var waiting = mutableListOf<Pair<() -> Unit, () -> Unit>>()
     private val rest = Runnable { close() }
@@ -199,6 +200,7 @@ object CameraPhotos {
             return
         }
         ptp = session
+        deleteRefused = false
         session.trace = { Log.d(Prefs.TAG, "PTP $it") }
         try {
             Log.i(Prefs.TAG, "Camera events ${session.events()}")
@@ -258,13 +260,8 @@ object CameraPhotos {
         var handles = FujiPtp.parseHandles(raw)
         Log.i(Prefs.TAG, "Camera has $count pictures, handle list ${raw.size} bytes, ${handles.size} handles")
         if (handles.isEmpty() && count > 0) handles = (1..count).toList()
-        // A full card takes minutes to read: each step forward is told, which also keeps the session from counting as stalled.
-        cameraPhotos = handles.mapIndexedNotNull { index, handle ->
+        val info = { handle: Int ->
             if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
-            if (index % LIST_PROGRESS_EVERY == 0) {
-                val detail = context.getString(R.string.photos_step_list_count, index, handles.size)
-                main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
-            }
             try {
                 session.objectInfo(handle)
             } catch (error: FujiPtp.PtpException) {
@@ -277,7 +274,25 @@ object CameraPhotos {
                 Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
                 null
             }
-        }.filter { it.isJpeg || it.isVideo }
+        }
+        val address = Prefs(context).cameraAddress
+        val cached = CameraListing.load(context, address)
+        val checked = CameraListing.probes(handles, cached).associateWith(info)
+        val known = if (CameraListing.trusted(checked, cached)) cached else emptyMap()
+        val unread = handles.filter { it !in known && it !in checked }
+        Log.i(Prefs.TAG, "Camera pictures known from the last look: ${handles.size - unread.size}, to ask about: ${unread.size}")
+        // A full card takes minutes to read: each step forward is told, which also keeps the session from counting as stalled.
+        val read = unread.mapIndexedNotNull { index, handle ->
+            if (index % LIST_PROGRESS_EVERY == 0) {
+                val detail = context.getString(R.string.photos_step_list_count, index, unread.size)
+                main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+            }
+            info(handle)?.let { handle to it }
+        }.toMap()
+        val answered = known + checked.mapNotNull { (handle, it) -> it?.let { handle to it } } + read
+        val all = handles.mapNotNull { answered[it] }
+        CameraListing.save(context, address, all)
+        cameraPhotos = all.filter { it.isJpeg || it.isVideo }
         Log.i(
             Prefs.TAG,
             "Camera JPEGs and films: ${cameraPhotos.size}, of them films ${cameraPhotos.count { it.isVideo }}, " +
@@ -378,7 +393,7 @@ object CameraPhotos {
         if (trashed.isEmpty()) return
         val address = Prefs(context).cameraAddress
         val gone = cameraPhotos.filter { key(address, it) in trashed }
-        gone.forEachIndexed { index, info ->
+        for ((index, info) in gone.withIndex()) {
             if (index % LIST_PROGRESS_EVERY == 0) {
                 val detail = context.getString(R.string.photos_step_delete_count, index, gone.size)
                 main.post { if (state is State.Busy) update(State.Busy(R.string.photos_step_list, detail)) }
@@ -386,12 +401,17 @@ object CameraPhotos {
             val code = runCatching { session.transact(FujiPtp.OC_DELETE_OBJECT, info.handle).code }.getOrNull()
             Log.i(Prefs.TAG, "Deleted ${info.filename} on the camera, thrown away before: ${code?.let { "0x%04X".format(it) }}")
             if (code == FujiPtp.RC_OK) history.offCard(key(address, info))
+            if (code == FujiPtp.RC_OPERATION_NOT_SUPPORTED) {
+                deleteRefused = true
+                Log.i(Prefs.TAG, "The camera deletes nothing in this mode; ${gone.size - index - 1} more left on its card")
+                break
+            }
         }
         cameraPhotos = cameraPhotos - gone.toSet()
     }
 
     private fun ready(context: Context) {
-        update(State.Ready(photos(context)))
+        update(State.Ready)
         val run = waiting
         waiting = mutableListOf()
         run.forEach { it.first() }
@@ -486,8 +506,9 @@ object CameraPhotos {
         } else {
             remembered(context).map { it.copy(uri = store.uri(it.key)) }
         }
+        val trashed = store.trashed()
         val onCamera = listed
-            .filter { it.key !in store.trashed() }
+            .filter { it.key !in trashed }
         val keys = onCamera.map { it.key }.toSet()
         val onlyHere = store.all().filterKeys { it !in keys }.map { (key, entry) ->
             Photo(key, null, entry.optString("name"), takenOf(key, entry), Uri.parse(entry.optString("uri")))
@@ -508,10 +529,11 @@ object CameraPhotos {
         connect(app, otherwise = { if (downloading) finishImport(0) }) {
             val deletedHere = History(app).skipped()
             val fresh = photos(app).filter { it.handle != null && it.uri == null && it.key !in deletedHere }
-            // Nothing left to bring down: the camera's Wi-Fi is left at once, giving the phone its own back.
+            // Nothing left to bring down: the camera's Wi-Fi is left at once, giving the phone its own back,
+            // unless the gallery still wants the previews of what is only on the camera; it leaves at rest.
             if (fresh.isEmpty() || stopping) {
                 finishImport(0)
-                close()
+                if (!previewsFirst || stopping) close()
                 return@connect
             }
             // Asked for here, the previews go ahead of the first picture; the grid asks only once laid out again.
@@ -584,7 +606,7 @@ object CameraPhotos {
             val current = photo.takeIf { it.handle != null } ?: photos(app).firstOrNull { it.key == photo.key }
                 ?: return@connect done(null)
             fetchOnWorker(app, current) { uri ->
-                if (importing == null) update(State.Ready(photos(app)))
+                if (importing == null) update(State.Ready)
                 scheduleRest()
                 done(uri)
             }
@@ -616,14 +638,15 @@ object CameraPhotos {
         History(app).trash(photo.key, photo.filename, photo.taken, kept)
         if (handle != null && state is State.Ready) {
             cameraPhotos = cameraPhotos.filter { it.handle != handle }
-            onWorker {
+            if (!deleteRefused) onWorker {
                 val answer = runCatching { ptp?.transact(FujiPtp.OC_DELETE_OBJECT, handle)?.code }
                 Log.i(Prefs.TAG, "Deleted ${photo.filename} on the camera: ${answer.getOrNull()?.let { "0x%04X".format(it) } ?: answer.exceptionOrNull()}")
                 if (answer.getOrNull() == FujiPtp.RC_OK) History(app).offCard(photo.key)
+                if (answer.getOrNull() == FujiPtp.RC_OPERATION_NOT_SUPPORTED) deleteRefused = true
             }
             scheduleRest()
         }
-        update(if (state is State.Ready) State.Ready(photos(app)) else state)
+        update(state)
     }
 
     /** The pictures in the phone's trash that the app put there, newest first; ones the trash has emptied are forgotten. */
@@ -661,7 +684,7 @@ object CameraPhotos {
         }.onFailure { Log.w(Prefs.TAG, "Could not restore ${photo.filename}", it) }.getOrDefault(false)
         if (!done) return
         History(app).add(photo.key, uri, photo.filename, photo.taken)
-        main.post { if (state is State.Ready) update(State.Ready(photos(app))) else changed() }
+        main.post { if (state is State.Ready) update(State.Ready) else changed() }
     }
 
     /**
@@ -670,7 +693,7 @@ object CameraPhotos {
      */
     fun addEdit(context: Context, uri: Uri, name: String, taken: Long) {
         History(context).add("edit|$uri", uri, name, taken + 1)
-        main.post { if (state is State.Ready) update(State.Ready(photos(context))) else changed() }
+        main.post { if (state is State.Ready) update(State.Ready) else changed() }
     }
 
     /**
@@ -717,16 +740,12 @@ object CameraPhotos {
      * only the newest picture.
      */
     private fun exifThumbnail(session: FujiPtp, handle: Int): ByteArray? {
-        // As for a download: the camera serves a file only once asked for its info in this mode.
-        session.setProperty16(FujiPtp.DPC_COMPRESS, 2)
-        try {
-            val info = session.objectInfo(handle)
-            val head = session.partial(handle, 0, THUMBNAIL_HEAD)
-            // A film's object info gives the sensor's size, not the frame's: nothing to cut to.
-            return runCatching { if (info.isVideo) null else upright(head, info) }.getOrNull() ?: FujiPtp.embeddedJpeg(head)
-        } finally {
-            session.setProperty16(FujiPtp.DPC_COMPRESS, 0)
-        }
+        // Not in the download's mode: the camera answers about half a second sooner. It serves
+        // a file only once asked for its info, and leaves a read without it to time out.
+        val info = session.objectInfo(handle)
+        val head = session.partial(handle, 0, THUMBNAIL_HEAD)
+        // A film's object info gives the sensor's size, not the frame's: nothing to cut to.
+        return runCatching { if (info.isVideo) null else upright(head, info) }.getOrNull() ?: FujiPtp.embeddedJpeg(head)
     }
 
     /**
@@ -867,11 +886,17 @@ object CameraPhotos {
      * "20261101T105400" in UTC: the camera's EXIF has the same moment in its
      * local time, with the offset beside it.
      */
-    internal fun taken(captureDate: String): Long =
-        runCatching {
-            SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
-                .parse(captureDate.take(15))!!.time
+    internal fun taken(captureDate: String): Long {
+        // Read for every picture at every redraw of the gallery: no formatter made each time.
+        if (captureDate.length < 15 || captureDate[8] != 'T') return 0L
+        fun part(from: Int, to: Int) = captureDate.substring(from, to).toIntOrNull()
+        val (year, month, day) = listOf(part(0, 4), part(4, 6), part(6, 8))
+        val (hour, minute, second) = listOf(part(9, 11), part(11, 13), part(13, 15))
+        if (listOf(year, month, day, hour, minute, second).any { it == null }) return 0L
+        return runCatching {
+            java.time.LocalDateTime.of(year!!, month!!, day!!, hour!!, minute!!, second!!).toEpochSecond(java.time.ZoneOffset.UTC) * 1000
         }.getOrDefault(0L)
+    }
 
     /** From the camera's own date in the key where there is one: what was stored before was read as local time. */
     private fun takenOf(key: String, entry: JSONObject): Long =
@@ -880,7 +905,8 @@ object CameraPhotos {
     /** What was imported, and where it went, so nothing is imported twice. */
     private class History(context: Context) {
         private val file = File(context.filesDir, "camera-photos.json")
-        private val json = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
+        // Read off the main thread for the gallery too, never halfway through a write.
+        private val json = runCatching { JSONObject(synchronized(CameraPhotos) { file.readText() }) }.getOrDefault(JSONObject())
 
         fun uri(key: String): Uri? =
             json.optJSONObject(key)?.takeUnless { it.optBoolean("trashed") }?.takeIf { it.has("uri") }?.optString("uri")?.let(Uri::parse)

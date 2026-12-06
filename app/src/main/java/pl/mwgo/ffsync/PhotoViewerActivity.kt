@@ -47,6 +47,9 @@ class PhotoViewerActivity : ScreenActivity() {
     private val pages = Pages()
     private val tiles = Tiles()
     private val decoder = Executors.newFixedThreadPool(2)
+    private val lister = Executors.newSingleThreadExecutor()
+    private var listing = false
+    private var listAgain = false
     /** Tiles' pictures by key, counted in kilobytes: the camera's previews are larger than the gallery's. */
     private val thumbs = object : LruCache<String, Bitmap>(THUMB_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
@@ -215,6 +218,7 @@ class PhotoViewerActivity : ScreenActivity() {
     override fun onDestroy() {
         super.onDestroy()
         decoder.shutdownNow()
+        lister.shutdown()
     }
 
     /** The picture is the whole screen; the status bar comes back with a swipe from the top. */
@@ -226,7 +230,34 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
+    /**
+     * The list is read off the main thread: on a full card it takes a good part
+     * of a second, and an import asks for it after every picture. Asked again
+     * while it is read, it is read once more when that is done.
+     */
     private fun refresh() {
+        if (listing) {
+            listAgain = true
+            return
+        }
+        listing = true
+        val app = applicationContext
+        lister.execute {
+            val all = runCatching { CameraPhotos.photos(app) }
+                .onFailure { android.util.Log.w(Prefs.TAG, "Could not list the pictures", it) }.getOrNull()
+            main.post {
+                listing = false
+                if (isDestroyed) return@post
+                all?.let(::show)
+                if (listAgain) {
+                    listAgain = false
+                    refresh()
+                }
+            }
+        }
+    }
+
+    private fun show(all: List<CameraPhotos.Photo>) {
         // A redraw would take the picture from under the finger, or from the corner over its details.
         if (dragWay != 0 || droppingImage != null || infoImage != null) {
             refreshWaiting = true
@@ -234,7 +265,7 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         refreshWaiting = false
         val current = currentPhoto()?.key
-        val fresh = CameraPhotos.photos(this).filter { it.key != pendingTrash?.key }
+        val fresh = all.filter { it.key != pendingTrash?.key }
         // Unchanged, the pages are left alone: rebinding one shows its spinner again while it decodes.
         if (fresh != photos) {
             photos = fresh
@@ -354,7 +385,7 @@ class PhotoViewerActivity : ScreenActivity() {
     private fun throwAway(photo: CameraPhotos.Photo) {
         commitTrash()
         pendingTrash = photo
-        refresh()
+        show(photos)
         undo = Snackbar.make(binding.root, R.string.photos_trashed, Snackbar.LENGTH_LONG)
             .setAction(R.string.photos_undo) {
                 pendingTrash = null

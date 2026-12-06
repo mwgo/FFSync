@@ -141,6 +141,7 @@ class FujiPtp private constructor(private val socket: Socket) {
         const val DPC_UNKNOWN_D22B = 0xD22B
 
         const val RC_OK = 0x2001
+        const val RC_OPERATION_NOT_SUPPORTED = 0x2005
         const val RC_BUSY = 0x2019
         const val RC_SESSION_OPEN = 0x201E
 
