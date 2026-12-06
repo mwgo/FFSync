@@ -42,6 +42,16 @@ object Permissions {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             granted(context, Manifest.permission.POST_NOTIFICATIONS)
 
+    /** What reading the phone's other pictures takes: the camera's copies another app saved. */
+    val mediaRead: Array<String>
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+
+    fun hasMediaRead(context: Context): Boolean = mediaRead.all { granted(context, it) }
+
     private fun granted(context: Context, permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 }

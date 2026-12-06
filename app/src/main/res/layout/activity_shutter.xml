@@ -41,6 +41,57 @@
         android:textColor="?android:attr/textColorSecondary"
         tools:text="@string/shutter_ready" />
 
+    <!-- What is photographed: a tap suggests a film for it here and now, see FilmHint. -->
+    <LinearLayout
+        android:id="@+id/subjectRow"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/subjectLandscape"
+            style="@style/Widget.Material3.Button.IconButton.Outlined"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:contentDescription="@string/subject_landscape"
+            app:icon="@drawable/ic_subject_landscape" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/subjectPortrait"
+            style="@style/Widget.Material3.Button.IconButton.Outlined"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:contentDescription="@string/subject_portrait"
+            app:icon="@drawable/ic_subject_portrait" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/subjectStreet"
+            style="@style/Widget.Material3.Button.IconButton.Outlined"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:contentDescription="@string/subject_street"
+            app:icon="@drawable/ic_subject_street" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/subjectDetail"
+            style="@style/Widget.Material3.Button.IconButton.Outlined"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:contentDescription="@string/subject_detail"
+            app:icon="@drawable/ic_subject_detail" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/subjectIndoor"
+            style="@style/Widget.Material3.Button.IconButton.Outlined"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:contentDescription="@string/subject_indoor"
+            app:icon="@drawable/ic_subject_indoor" />
+    </LinearLayout>
+
     <!-- As sketched: download and browse side by side, the shutter large below. -->
     <LinearLayout
         android:id="@+id/content"
@@ -156,7 +207,7 @@
             style="@style/Widget.Material3.Button"
             android:layout_width="180dp"
             android:layout_height="180dp"
-            android:layout_marginTop="40dp"
+            android:layout_marginTop="24dp"
             android:backgroundTint="@color/camera_shutter"
             android:contentDescription="@string/shutter_button"
             android:insetLeft="0dp"
@@ -176,7 +227,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="12dp"
             android:gravity="center"
             android:text="@string/shutter_hint"
             android:textAppearance="?attr/textAppearanceBodySmall"

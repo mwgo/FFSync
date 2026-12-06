@@ -43,6 +43,8 @@ class CameraLinkService : Service() {
     private var lastFix: Location? = null
     private var lastSync: Long = 0
     private var lastSyncHadLocation = false
+    /** Why the phone gives the camera no location, kept for the notification. */
+    private var blocked: Blocked? = null
     private var locating: CancellationSignal? = null
 
     private val queue = ArrayDeque<() -> Boolean>()
@@ -57,6 +59,18 @@ class CameraLinkService : Service() {
         prefs = Prefs(this)
         running = true
         instance = this
+        listenPassively()
+    }
+
+    /** Fixes other apps ask for, kept for the track at no cost to the battery. */
+    private val passive = android.location.LocationListener { fix -> LocationTrack.add(this, fix) }
+
+    private fun listenPassively() {
+        if (!prefs.cameraGeoEnabled || !Permissions.hasCameraLocation(this)) return
+        val manager = getSystemService(LocationManager::class.java) ?: return
+        runCatching {
+            manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, PASSIVE_INTERVAL_MS, 0f, passive, Looper.getMainLooper())
+        }.onFailure { Log.w(Prefs.TAG, "No passive location", it) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -82,6 +96,7 @@ class CameraLinkService : Service() {
 
 
     override fun onDestroy() {
+        runCatching { getSystemService(LocationManager::class.java)?.removeUpdates(passive) }
         // Whoever waits for the Wi-Fi hears no now, not never.
         finishWifi(null)
         main.removeCallbacksAndMessages(null)
@@ -305,6 +320,10 @@ class CameraLinkService : Service() {
         main.removeCallbacks(tick)
         if (!connected) return
         sendTime()
+        // Without a location the camera goes on stamping its photos with the last one it was told.
+        val reason = blocked()
+        if (reason != null && reason != blocked) GeoLog.add(this, "No location for the camera: ${reason.log}")
+        blocked = reason
         sendKnownLocation()
         locate { fix ->
             if (fix == null) GeoLog.add(this, "No location for the camera this round")
@@ -356,9 +375,23 @@ class CameraLinkService : Service() {
             GeoLog.add(this, "No recent last known location to send first")
             return
         }
+        LocationTrack.add(this, known)
         if ((lastFix?.elapsedRealtimeNanos ?: 0L) >= known.elapsedRealtimeNanos) return
         lastFix = known
         sendLocation(known)
+    }
+
+    private enum class Blocked(val log: String, val status: Int) {
+        DENIED("location not allowed", R.string.camera_sync_location_denied),
+        NOT_ALWAYS("location allowed only while the app is in use", R.string.camera_sync_location_not_always),
+        OFF("location turned off in the phone", R.string.camera_sync_location_off),
+    }
+
+    private fun blocked(): Blocked? = when {
+        !Permissions.hasForegroundLocation(this) -> Blocked.DENIED
+        !Permissions.hasCameraLocation(this) -> Blocked.NOT_ALWAYS
+        getSystemService(LocationManager::class.java)?.isLocationEnabled != true -> Blocked.OFF
+        else -> null
     }
 
     private fun fresh(fix: Location): Boolean =
@@ -387,6 +420,7 @@ class CameraLinkService : Service() {
             if (!answered) {
                 answered = true
                 main.removeCallbacksAndMessages(signal)
+                fix?.let { LocationTrack.add(this, it) }
                 val good = fix?.takeIf { it.hasAccuracy() && it.accuracy <= FujifilmGeo.MAX_ACCURACY_M }
                 if (fix != null && good == null) GeoLog.add(this, "Location too rough for the camera: ${fix.accuracy} m")
                 result(good)
@@ -411,6 +445,7 @@ class CameraLinkService : Service() {
         if (connected) GeoLog.add(this, "Lost ${prefs.cameraName}, status $status")
         val wasConnected = connected
         connected = false
+        blocked = null
         finishWifi(null)
         onChange?.invoke()
         main.removeCallbacks(tick)
@@ -514,6 +549,7 @@ class CameraLinkService : Service() {
             )
         }
         val time = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(lastSync))
+        blocked?.let { return getString(it.status, time) }
         return getString(
             if (lastSyncHadLocation) R.string.camera_sync_done else R.string.camera_sync_time_only,
             time,
@@ -537,6 +573,7 @@ class CameraLinkService : Service() {
         private const val LOCATE_TIMEOUT_MS = 30_000L
         /** A last known place older than this is not sent ahead of a fresh fix. */
         private const val KNOWN_MAX_AGE_MS = 120_000L
+        private const val PASSIVE_INTERVAL_MS = 10_000L
         private const val WIFI_TIMEOUT_MS = 20_000L
         private const val WIFI_RECONNECT_MS = 15_000L
         private const val WIFI_LAUNCH_ATTEMPTS = 3

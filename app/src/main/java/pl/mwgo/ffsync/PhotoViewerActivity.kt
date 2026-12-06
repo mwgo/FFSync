@@ -243,7 +243,7 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
         val note = when (val state = CameraPhotos.state) {
-            is CameraPhotos.State.Busy -> getString(state.step)
+            is CameraPhotos.State.Busy -> state.detail ?: getString(state.step)
             is CameraPhotos.State.Failed -> state.reason
             else -> null
         }

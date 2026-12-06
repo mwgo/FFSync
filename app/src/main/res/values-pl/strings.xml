@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the film hint is in Polish so far; the rest falls back to English. -->
+<resources>
+    <string name="subject_landscape">Krajobraz</string>
+    <string name="subject_portrait">Portret</string>
+    <string name="subject_street">Ulica</string>
+    <string name="subject_detail">Detal</string>
+    <string name="subject_indoor">Wnętrze</string>
+    <string name="place_city">miasto</string>
+    <string name="place_forest">las</string>
+    <string name="place_mountains">góry</string>
+    <string name="place_water">nad wodą</string>
+    <string name="place_open">otwarty teren</string>
+    <string name="place_unknown">otoczenie nieznane</string>
+    <string name="place_auto">Rozpoznane: %1$s</string>
+    <string name="light_night">noc</string>
+    <string name="light_blue">niebieska godzina</string>
+    <string name="light_golden">złota godzina</string>
+    <string name="light_day">dzień</string>
+    <string name="light_harsh">wysokie słońce</string>
+    <string name="sky_clear">bezchmurnie</string>
+    <string name="sky_cloudy">częściowe zachmurzenie</string>
+    <string name="sky_overcast">pochmurno</string>
+    <string name="film_hint_no_location">Propozycja filmu pojawi się, gdy telefon ustali, gdzie jest.</string>
+    <string name="film_hint_place">Otoczenie: %1$s · zmień</string>
+    <string name="film_hint_place_unknown">Otoczenie nieznane · wybierz</string>
+    <string name="film_hint_or">Albo</string>
+    <string name="tip_night">Noc: sztuczne światło i głębokie cienie. Film powinien zachować szczegóły w ciemnych partiach i nie przepalać lamp.</string>
+    <string name="tip_blue">Niebieska godzina: chłodne, miękkie światło tuż po zachodzie lub przed wschodem słońca. Lepiej nie przesycać błękitu i zostawić mu spokój.</string>
+    <string name="tip_golden">Złota godzina: niskie, ciepłe słońce i długie cienie. Film może podkreślić ciepło barw i miękkie przejścia.</string>
+    <string name="tip_day">Dzień: słońce wysoko, równe i dobre światło. Film może swobodnie kształtować kolory.</string>
+    <string name="tip_harsh">Wysokie słońce: twarde cienie i duży kontrast. Lepiej go złagodzić albo wykorzystać w czerni i bieli.</string>
+    <string name="tip_indoor_window">Wnętrze za dnia: miękkie światło z okien, często zmieszane ze światłem lamp. Film powinien zachować wierne barwy przy obu źródłach.</string>
+    <string name="tip_indoor_lamps">Wnętrze po zmroku: ciepłe lampy i mieszane źródła światła. Film powinien poradzić sobie z tą mieszanką albo zrobić z niej nastrój.</string>
+    <string name="tip_flat">Pełne zachmurzenie: płaskie, rozproszone światło. Film może dodać brakującego kontrastu i nasycenia.</string>
+    <string name="film_provia">Wierne, neutralne kolory i umiarkowany kontrast. Bezpieczny punkt wyjścia, gdy światło jest dobre i nie trzeba niczego podkreślać.</string>
+    <string name="film_velvia">Mocno nasycone barwy i głęboki kontrast, jak na slajdach Velvia. Wydobywa zieleń, błękit nieba i kolory zachodu; do portretów zwykle za mocny.</string>
+    <string name="film_astia">Miękki kontrast i delikatne odcienie skóry przy wciąż żywych kolorach. Dobrze znosi jasne niebo, kolorowe ubrania i światło przesiane przez liście.</string>
+    <string name="film_classic_chrome">Stonowane kolory, twarde cienie i chłodniejsze niebo, styl reportażu z dawnych magazynów. Uspokaja krzykliwe barwy miasta.</string>
+    <string name="film_reala_ace">Wierne kolory z wyraźniejszymi tonami, w duchu negatywu Superia Reala. Dobrze radzi sobie z mieszanym światłem, np. latarniami na tle nieba.</string>
+    <string name="film_pro_neg_hi">Naturalna skóra z nieco mocniejszym kontrastem niż Pro Neg. Std. Ożywia portrety w płaskim, pochmurnym świetle.</string>
+    <string name="film_pro_neg_std">Gładkie odcienie skóry i niski kontrast, jak negatyw studyjny. Łagodzi ostre słońce i twarde cienie na twarzy.</string>
+    <string name="film_classic_neg">Twarde tony i przesunięte kolory jak na odbitce z minilabu. Nadaje charakter codziennej fotografii, dobrze wygląda w mieście i nocą.</string>
+    <string name="film_nostalgic_neg">Bursztynowe światła i ciepłe cienie, jak stara odbitka. Wzmacnia ciepło złotej godziny i daje zdjęciom wspomnieniowy klimat.</string>
+    <string name="film_eterna">Ciche kolory i otwarte cienie, wygląd filmu kinowego. Zachowuje szczegóły w ciemnych partiach, przydaje się nocą i o zmierzchu.</string>
+    <string name="film_acros">Drobnoziarnista czerń i biel z bogatą skalą szarości. Dobra, gdy kolor rozprasza albo światła jest mało.</string>
+    <string name="film_acros_ye">Czerń i biel z żółtym filtrem: niebo nieco ciemniejsze, chmury wyraźniejsze. Delikatnie dodaje kontrastu w płaskim świetle.</string>
+    <string name="film_acros_r">Czerń i biel z czerwonym filtrem: ciemne niebo i mocny kontrast. W ostrym słońcu zamienia twarde cienie w grafikę.</string>
+</resources>

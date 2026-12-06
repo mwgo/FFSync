@@ -54,6 +54,11 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_CAMERA_NEARBY, false)
         set(value) = prefs.edit().putBoolean(KEY_CAMERA_NEARBY, value).apply()
 
+    /** Whether reading the phone's other pictures was asked for once already. */
+    var mediaReadAsked: Boolean
+        get() = prefs.getBoolean(KEY_MEDIA_READ_ASKED, false)
+        set(value) = prefs.edit().putBoolean(KEY_MEDIA_READ_ASKED, value).apply()
+
     private fun createStore(context: Context): SharedPreferences = try {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -73,6 +78,7 @@ class Prefs(context: Context) {
     companion object {
         const val TAG = "FFSync"
         private const val KEY_CAMERA_ENABLED = "cameraEnabled"
+        private const val KEY_MEDIA_READ_ASKED = "mediaReadAsked"
         private const val KEY_CAMERA_ADDRESS = "cameraAddress"
         private const val KEY_CAMERA_NAME = "cameraName"
         private const val KEY_CAMERA_NEARBY = "cameraNearby"

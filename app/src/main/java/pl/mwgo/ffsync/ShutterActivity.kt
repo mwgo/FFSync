@@ -5,15 +5,24 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.location.Location
+import android.location.LocationManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.widget.PopupMenu
 import androidx.core.content.ContextCompat
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import pl.mwgo.ffsync.databinding.ActivityShutterBinding
+import pl.mwgo.ffsync.databinding.ItemFilmBinding
+import pl.mwgo.ffsync.databinding.SheetFilmHintBinding
 
 /**
  * A remote shutter button for the Fujifilm camera, the app's first screen and
@@ -26,6 +35,11 @@ class ShutterActivity : ScreenActivity() {
     private var pressed = false
     /** Leaving the camera's Wi-Fi asked for while an import still runs: done once it stops. */
     private var disconnecting = false
+    private var hintFix: Location? = null
+    private var hintLocating: CancellationSignal? = null
+    private var hintSheet: BottomSheetDialog? = null
+    private var hintViews: SheetFilmHintBinding? = null
+    private var hintSubject = FilmHint.Subject.LANDSCAPE
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,24 +74,35 @@ class ShutterActivity : ScreenActivity() {
         }
         // While on the camera's Wi-Fi the button leaves it, stopping an import first.
         binding.downloadButton.setOnClickListener {
-            if (CameraPhotos.active) disconnect() else importNew()
+            if (CameraPhotos.active) disconnect() else withMediaRead { importNew() }
         }
         binding.browseButton.setOnClickListener {
-            startActivity(
-                Intent(this, PhotoViewerActivity::class.java).putExtra(PhotoViewerActivity.EXTRA_GRID, true)
-            )
+            withMediaRead {
+                startActivity(
+                    Intent(this, PhotoViewerActivity::class.java).putExtra(PhotoViewerActivity.EXTRA_GRID, true)
+                )
+            }
         }
         // Held, it also brings down at once what is still only on the camera.
         binding.browseButton.setOnLongClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            startActivity(
-                Intent(this, PhotoViewerActivity::class.java)
-                    .putExtra(PhotoViewerActivity.EXTRA_GRID, true)
-                    .putExtra(PhotoViewerActivity.EXTRA_SYNC, true)
-            )
+            withMediaRead {
+                startActivity(
+                    Intent(this, PhotoViewerActivity::class.java)
+                        .putExtra(PhotoViewerActivity.EXTRA_GRID, true)
+                        .putExtra(PhotoViewerActivity.EXTRA_SYNC, true)
+                )
+            }
             true
         }
         binding.xappButton.setOnClickListener { FujifilmCamera.openXApp(this) }
+        listOf(
+            binding.subjectLandscape to FilmHint.Subject.LANDSCAPE,
+            binding.subjectPortrait to FilmHint.Subject.PORTRAIT,
+            binding.subjectStreet to FilmHint.Subject.STREET,
+            binding.subjectDetail to FilmHint.Subject.DETAIL,
+            binding.subjectIndoor to FilmHint.Subject.INDOOR,
+        ).forEach { (button, subject) -> button.setOnClickListener { openHint(subject) } }
         binding.cameraWifiButton.setOnClickListener { CameraPhotos.connect(this) { update() } }
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_CONNECT, false)) {
             CameraPhotos.connect(this) { update() }
@@ -106,10 +131,15 @@ class ShutterActivity : ScreenActivity() {
         @Suppress("DEPRECATION")
         if (FujifilmCamera.mayBeOnWifi(this)) runCatching { getSystemService(WifiManager::class.java)?.startScan() }
         update()
+        binding.root.post(hintTick)
     }
 
     override fun onPause() {
         super.onPause()
+        binding.root.removeCallbacks(hintTick)
+        hintLocating?.cancel()
+        hintLocating = null
+        hintSheet?.dismiss()
         runCatching { unregisterReceiver(wifiScanReceiver) }
         if (pressed) press(binding.shutterButton, false)
         CameraLinkService.onChange = null
@@ -135,9 +165,147 @@ class ShutterActivity : ScreenActivity() {
 
     private fun openSettings() = startActivity(Intent(this, CameraActivity::class.java))
 
+    private var afterMediaRead: (() -> Unit)? = null
+    private val mediaReadRequest =
+        registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) {
+            afterMediaRead?.invoke()
+            afterMediaRead = null
+        }
+
+    /** Asked once before the camera's pictures are compared with the phone's: refused, the app only knows its own copies. */
+    private fun withMediaRead(then: () -> Unit) {
+        val prefs = Prefs(this)
+        if (Permissions.hasMediaRead(this) || prefs.mediaReadAsked) {
+            then()
+            return
+        }
+        prefs.mediaReadAsked = true
+        afterMediaRead = then
+        mediaReadRequest.launch(Permissions.mediaRead)
+    }
+
     private val wifiScanReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = update()
     }
+
+    // region Film hint
+
+    /** The light changes by the minute; a fresh place is asked for every few. */
+    private val hintTick = object : Runnable {
+        override fun run() {
+            locateForHint()
+            showHint()
+            binding.root.postDelayed(this, HINT_TICK_MS)
+        }
+    }
+
+    private fun Location.ageMs() = (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos) / 1_000_000
+
+    @SuppressLint("MissingPermission")
+    private fun locateForHint() {
+        val manager = getSystemService(LocationManager::class.java) ?: return
+        if (!Permissions.hasForegroundLocation(this) || !manager.isLocationEnabled) return
+        val known = manager.allProviders
+            .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+        if (known != null && known.elapsedRealtimeNanos > (hintFix?.elapsedRealtimeNanos ?: 0L)) hintFix = known
+        val stale = hintFix?.let { it.ageMs() > HINT_FRESH_MS } ?: true
+        if (!stale || hintLocating != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val provider = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager.hasProvider(LocationManager.FUSED_PROVIDER) ->
+                LocationManager.FUSED_PROVIDER
+            manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            else -> LocationManager.GPS_PROVIDER
+        }
+        val signal = CancellationSignal().also { hintLocating = it }
+        manager.getCurrentLocation(provider, signal, mainExecutor) { fix ->
+            if (hintLocating === signal) hintLocating = null
+            if (fix != null) {
+                hintFix = fix
+                showHint()
+            }
+        }
+    }
+
+    private fun openHint(subject: FilmHint.Subject) {
+        hintSubject = subject
+        val sheet = hintSheet ?: BottomSheetDialog(this).also { dialog ->
+            val views = SheetFilmHintBinding.inflate(layoutInflater)
+            dialog.setContentView(views.root)
+            dialog.setOnDismissListener {
+                hintSheet = null
+                hintViews = null
+            }
+            hintSheet = dialog
+            hintViews = views
+        }
+        showHint()
+        sheet.show()
+    }
+
+    /** Fills the open sheet; with none open it only asks for what is missing, so the sheet opens complete. */
+    private fun showHint() {
+        val fix = hintFix
+        if (fix != null) {
+            val known = Surroundings.known(this, fix.latitude, fix.longitude)
+            if (known.place == null || known.cloudCover == null) {
+                Surroundings.lookUp(this, fix.latitude, fix.longitude) { if (!isFinishing && !isDestroyed) showHint() }
+            }
+        }
+        val sheet = hintViews ?: return
+        sheet.title.text = getString(hintSubject.label)
+        val parts = listOf(sheet.tip, sheet.film.root, sheet.orLabel, sheet.alternative.root, sheet.placeButton)
+        if (fix == null) {
+            sheet.conditions.text = getString(R.string.film_hint_no_location)
+            parts.forEach { it.visibility = View.GONE }
+            return
+        }
+        parts.forEach { it.visibility = View.VISIBLE }
+        val light = FilmHint.light(Sun.elevation(System.currentTimeMillis(), fix.latitude, fix.longitude))
+        val known = Surroundings.known(this, fix.latitude, fix.longitude)
+        val cell = Surroundings.cell(fix.latitude, fix.longitude)
+        val place = placeOverride?.takeIf { it.first == cell }?.second ?: known.place
+        val sky = FilmHint.sky(known.cloudCover)
+        val choice = FilmHint.suggest(hintSubject, place, light, sky)
+        val indoor = hintSubject == FilmHint.Subject.INDOOR
+        val shown = if (indoor) listOf(light.label) else listOfNotNull(place?.label ?: R.string.place_unknown, light.label, sky?.label)
+        sheet.conditions.text = shown
+            .joinToString(" · ") { getString(it) }
+            .replaceFirstChar { it.uppercase() }
+        sheet.tip.text = getString(FilmHint.tip(hintSubject, light, sky))
+        showFilm(sheet.film, choice.film)
+        showFilm(sheet.alternative, choice.alternative)
+        sheet.placeButton.text = place?.let { getString(R.string.film_hint_place, getString(it.label)) }
+            ?: getString(R.string.film_hint_place_unknown)
+        sheet.placeButton.setOnClickListener { choosePlace(it) }
+        if (indoor) sheet.placeButton.visibility = View.GONE
+    }
+
+    private fun showFilm(row: ItemFilmBinding, film: FilmHint.Film) {
+        row.badge.setImageDrawable(FilmBoxDrawable(film))
+        row.name.text = film.title
+        row.look.text = getString(film.look)
+    }
+
+    /** The surroundings recognised wrongly are put right for this spot. */
+    private fun choosePlace(anchor: View) {
+        val fix = hintFix ?: return
+        val cell = Surroundings.cell(fix.latitude, fix.longitude)
+        val recognised = Surroundings.known(this, fix.latitude, fix.longitude).place
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 0, 0, getString(R.string.place_auto, getString(recognised?.label ?: R.string.place_unknown)))
+        FilmHint.Place.entries.forEach { place ->
+            menu.menu.add(0, place.ordinal + 1, 0, getString(place.label).replaceFirstChar { it.uppercase() })
+        }
+        menu.setOnMenuItemClickListener { item ->
+            placeOverride = FilmHint.Place.entries.getOrNull(item.itemId - 1)?.let { cell to it }
+            showHint()
+            true
+        }
+        menu.show()
+    }
+
+    // endregion
 
     private fun importNew() {
         CameraPhotos.importNew(this) { count, stopped ->
@@ -221,7 +389,7 @@ class ShutterActivity : ScreenActivity() {
         binding.shutterButton.alpha = if (binding.shutterButton.isEnabled) 1f else 0.38f
         binding.downloadText.text = when {
             importing != null -> getString(R.string.photos_progress, importing.first + 1, importing.second)
-            busy -> getString((photos as CameraPhotos.State.Busy).step)
+            busy -> (photos as CameraPhotos.State.Busy).let { it.detail ?: getString(it.step) }
             joined -> getString(R.string.photos_disconnect_short)
             else -> getString(R.string.photos_download_short)
         }
@@ -243,5 +411,9 @@ class ShutterActivity : ScreenActivity() {
     companion object {
         /** Opened to join the camera's Wi-Fi straight away. */
         const val EXTRA_CONNECT = "connect"
+        private const val HINT_TICK_MS = 60_000L
+        private const val HINT_FRESH_MS = 5 * 60_000L
+        /** The surroundings set by hand, for the spot they were set at. */
+        private var placeOverride: Pair<String, FilmHint.Place>? = null
     }
 }

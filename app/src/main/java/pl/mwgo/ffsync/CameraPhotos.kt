@@ -37,7 +37,8 @@ object CameraPhotos {
 
     sealed class State {
         object Idle : State()
-        data class Busy(val step: Int) : State()
+        /** [detail], when there is one, says more than [step], as how far the list has got. */
+        data class Busy(val step: Int, val detail: String? = null) : State()
         data class Ready(val photos: List<Photo>) : State()
         data class Failed(val reason: String) : State()
     }
@@ -94,6 +95,7 @@ object CameraPhotos {
     private var waiting = mutableListOf<Pair<() -> Unit, () -> Unit>>()
     private val rest = Runnable { close() }
     /** Counts the sessions ended, so an answer meant for an earlier one is dropped. */
+    @Volatile
     private var generation = 0
 
     // region Session
@@ -188,6 +190,7 @@ object CameraPhotos {
 
     /** On the worker: the PTP session, set up as XApp does for viewing pictures, then the list. */
     private fun open(context: Context, available: Network) {
+        val attempt = generation
         val session = try {
             connectWithRetries(context, available)
         } catch (error: Exception) {
@@ -213,15 +216,18 @@ object CameraPhotos {
             session.setProperty16(FujiPtp.DPC_CORRECT_SIZE, 0)
             Log.i(Prefs.TAG, "Camera events ${session.events()}")
             session.timeoutMs = REPLY_TIMEOUT_MS
-            list(session)
+            list(context, session, attempt)
             deleteTrashed(context, session)
+            adoptCopies(context)
             remember(context)
         } catch (error: Exception) {
+            // Ended meanwhile, by hand or for taking too long: that has been told already.
+            if (attempt != generation) return
             Log.w(Prefs.TAG, "Listing the camera's pictures failed", error)
             main.post { fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
             return
         }
-        main.post { ready(context) }
+        main.post { if (attempt == generation) ready(context) }
     }
 
     private fun connectWithRetries(context: Context, available: Network): FujiPtp {
@@ -239,7 +245,7 @@ object CameraPhotos {
         throw last ?: IllegalStateException("no connection")
     }
 
-    private fun list(session: FujiPtp) {
+    private fun list(context: Context, session: FujiPtp, attempt: Int) {
         // XApp's way into the gallery, as Fudge replays it; the camera builds the
         // list the count and handles come from only after these.
         session.transact(FujiPtp.OC_FUJI_EXTENSION_INFO, FujiPtp.LATEST)
@@ -252,10 +258,25 @@ object CameraPhotos {
         var handles = FujiPtp.parseHandles(raw)
         Log.i(Prefs.TAG, "Camera has $count pictures, handle list ${raw.size} bytes, ${handles.size} handles")
         if (handles.isEmpty() && count > 0) handles = (1..count).toList()
-        cameraPhotos = handles.mapNotNull { handle ->
-            runCatching { session.objectInfo(handle) }
-                .onFailure { Log.w(Prefs.TAG, "No info for picture $handle: ${it.message}") }
-                .getOrNull()
+        // A full card takes minutes to read: each step forward is told, which also keeps the session from counting as stalled.
+        cameraPhotos = handles.mapIndexedNotNull { index, handle ->
+            if (attempt != generation) throw java.util.concurrent.CancellationException("session ended")
+            if (index % LIST_PROGRESS_EVERY == 0) {
+                val detail = context.getString(R.string.photos_step_list_count, index, handles.size)
+                main.post { if (attempt == generation) update(State.Busy(R.string.photos_step_list, detail)) }
+            }
+            try {
+                session.objectInfo(handle)
+            } catch (error: FujiPtp.PtpException) {
+                Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
+                null
+            } catch (error: java.io.IOException) {
+                // The connection is gone: no other picture would answer either.
+                throw error
+            } catch (error: Exception) {
+                Log.w(Prefs.TAG, "No info for picture $handle: ${error.message}")
+                null
+            }
         }.filter { it.isJpeg || it.isVideo }
         Log.i(
             Prefs.TAG,
@@ -286,6 +307,66 @@ object CameraPhotos {
         }.toList()
     }
 
+    /**
+     * The phone's gallery has the last word on what was brought down before,
+     * by this app or another, as after the app's data was cleared or with XApp.
+     * A picture found there, by name and time, edited copies included, is not
+     * brought down again; one missing there yet older than the newest found
+     * was deleted from the phone on purpose, and is not brought back either.
+     * Only what is newer is new.
+     */
+    private fun adoptCopies(context: Context) {
+        val history = History(context)
+        val address = Prefs(context).cameraAddress
+        val unknown = cameraPhotos.filter { !history.knows(key(address, it)) }
+        if (unknown.isEmpty()) return
+        val onPhone = HashMap<String, MutableList<Copy>>()
+        listOf(
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+        ).forEach { collection ->
+            runCatching {
+                context.contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_TAKEN),
+                    null, null, null,
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(1) ?: continue
+                        val uri = android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
+                        onPhone.getOrPut(stem(name)) { mutableListOf() } += Copy(uri, name, cursor.getLong(2))
+                    }
+                }
+            }.onFailure { Log.w(Prefs.TAG, "Could not look for the camera's pictures on the phone", it) }
+        }
+        val found = unknown.mapNotNull { info ->
+            val taken = taken(info.captureDate)
+            val copy = onPhone[stem(info.filename)]
+                ?.filter { it.taken > 0 && kotlin.math.abs(it.taken - taken) <= SAME_PICTURE_MS }
+                // The original ahead of an edited copy, then the nearest in time.
+                ?.minWithOrNull(compareBy<Copy> { !it.name.equals(info.filename, ignoreCase = true) }.thenBy { kotlin.math.abs(it.taken - taken) })
+                ?: return@mapNotNull null
+            History.Entry(key(address, info), copy.uri, info.filename, taken)
+        }
+        history.addAll(found)
+        val newestOnPhone = found.maxOfOrNull { it.taken } ?: 0L
+        val foundKeys = found.map { it.key }.toSet()
+        val deletedHere = unknown
+            .filter { key(address, it) !in foundKeys && taken(it.captureDate) <= newestOnPhone }
+            .map { History.Entry(key(address, it), null, it.filename, taken(it.captureDate)) }
+        history.skipAll(deletedHere)
+        Log.i(
+            Prefs.TAG,
+            "Of ${unknown.size} pictures unknown: ${found.size} on the phone already, " +
+                "${deletedHere.size} deleted from it, ${unknown.size - found.size - deletedHere.size} new",
+        )
+    }
+
+    private class Copy(val uri: Uri, val name: String, val taken: Long)
+
+    /** "DSCF2255" of "DSCF2255.JPG", "DSCF2255(1).jpg" or "DSCF2255_edited.jpg". */
+    internal fun stem(name: String): String = name.uppercase(Locale.US).takeWhile { it.isLetterOrDigit() }
+
     /** Whether a picture on the camera can be fetched now, without waiting on a camera that is off. */
     val reachable: Boolean
         get() = state is State.Ready || state is State.Busy || CameraLinkService.instance?.ready == true
@@ -297,7 +378,11 @@ object CameraPhotos {
         if (trashed.isEmpty()) return
         val address = Prefs(context).cameraAddress
         val gone = cameraPhotos.filter { key(address, it) in trashed }
-        gone.forEach { info ->
+        gone.forEachIndexed { index, info ->
+            if (index % LIST_PROGRESS_EVERY == 0) {
+                val detail = context.getString(R.string.photos_step_delete_count, index, gone.size)
+                main.post { if (state is State.Busy) update(State.Busy(R.string.photos_step_list, detail)) }
+            }
             val code = runCatching { session.transact(FujiPtp.OC_DELETE_OBJECT, info.handle).code }.getOrNull()
             Log.i(Prefs.TAG, "Deleted ${info.filename} on the camera, thrown away before: ${code?.let { "0x%04X".format(it) }}")
             if (code == FujiPtp.RC_OK) history.offCard(key(address, info))
@@ -421,7 +506,8 @@ object CameraPhotos {
         downloading = true
         importDone = done
         connect(app, otherwise = { if (downloading) finishImport(0) }) {
-            val fresh = photos(app).filter { it.handle != null && it.uri == null }
+            val deletedHere = History(app).skipped()
+            val fresh = photos(app).filter { it.handle != null && it.uri == null && it.key !in deletedHere }
             // Nothing left to bring down: the camera's Wi-Fi is left at once, giving the phone its own back.
             if (fresh.isEmpty() || stopping) {
                 finishImport(0)
@@ -744,6 +830,8 @@ object CameraPhotos {
                     }
                     Log.i(Prefs.TAG, "Imported ${info.filename}, $offset bytes")
                 }
+                // Before the gallery sees it: its place put right where the camera's was stale.
+                if (!info.isVideo) PhotoPlace.correct(context, uri, info.filename)
                 resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             } catch (error: Exception) {
                 resolver.delete(uri, null, null)
@@ -795,10 +883,20 @@ object CameraPhotos {
         private val json = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
 
         fun uri(key: String): Uri? =
-            json.optJSONObject(key)?.takeUnless { it.optBoolean("trashed") }?.optString("uri")?.let(Uri::parse)
+            json.optJSONObject(key)?.takeUnless { it.optBoolean("trashed") }?.takeIf { it.has("uri") }?.optString("uri")?.let(Uri::parse)
 
+        /** The copies on the phone. */
         fun all(): Map<String, JSONObject> = json.keys().asSequence().associateWith { json.getJSONObject(it) }
-            .filterValues { !it.optBoolean("trashed") }
+            .filterValues { !it.optBoolean("trashed") && it.has("uri") }
+
+        /** Brought down once and deleted from the phone since: not brought down again by an import. */
+        fun skipped(): Set<String> = json.keys().asSequence().filter { json.getJSONObject(it).optBoolean("skipped") }.toSet()
+
+        fun skipAll(entries: List<Entry>) {
+            if (entries.isEmpty()) return
+            entries.forEach { json.put(it.key, JSONObject().put("skipped", true).put("name", it.name).put("taken", it.taken)) }
+            synchronized(CameraPhotos) { file.writeText(json.toString()) }
+        }
 
         fun trashed(): Set<String> = json.keys().asSequence().filter { json.getJSONObject(it).optBoolean("trashed") }.toSet()
 
@@ -821,6 +919,17 @@ object CameraPhotos {
 
         fun remove(key: String) {
             if (json.remove(key) != null) synchronized(CameraPhotos) { file.writeText(json.toString()) }
+        }
+
+        class Entry(val key: String, val uri: Uri?, val name: String, val taken: Long)
+
+        /** Imported, or thrown away: either way it is not imported again. */
+        fun knows(key: String): Boolean = json.has(key)
+
+        fun addAll(entries: List<Entry>) {
+            if (entries.isEmpty()) return
+            entries.forEach { json.put(it.key, JSONObject().put("uri", it.uri.toString()).put("name", it.name).put("taken", it.taken)) }
+            synchronized(CameraPhotos) { file.writeText(json.toString()) }
         }
 
         fun add(key: String, uri: Uri, name: String, taken: Long) {
@@ -849,4 +958,11 @@ object CameraPhotos {
     private const val CONNECT_LIMIT_MS = 90_000L
     private const val ACCEPT_TIMEOUT_MS = 60_000
     private const val REPLY_TIMEOUT_MS = 15_000
+    private const val LIST_PROGRESS_EVERY = 25
+    /**
+     * A copy on the phone with the camera's file name taken this close to the
+     * camera's picture is that picture: wide enough for a copy whose time was
+     * read in another zone, narrow enough for the camera's numbers coming round again.
+     */
+    private const val SAME_PICTURE_MS = 36 * 3600_000L
 }
